@@ -10,7 +10,7 @@ import type { ConfigPayload } from "../service/config-schema"
 import type { ObservationItem, SessionReport, StatsPayload } from "../service/stats"
 import type { Curation } from "./curation"
 import { addButtonIcon, icon } from "./icons"
-import { observationCard, priorityLegend, reflectionCard, reflectionLinks, runCard } from "./memory-view"
+import { observationCard, priorityLegend, reflectionCard, reflectionLinks, runCard, triageLabel } from "./memory-view"
 import type { CardOptions } from "./memory-view"
 import type { SettingsView } from "./settings"
 import { describeReason, el, formatAge, formatTokens, formatUntil, limitRow, renderMetrics, shortId } from "./util"
@@ -47,7 +47,8 @@ const MODEL_STAGES: readonly { key: string; stage: string }[] = [
     { key: "observerModels", stage: "observer" },
     { key: "reflectorModels", stage: "reflector" },
     { key: "dropperModels", stage: "dropper" },
-    { key: "smartTriageModels", stage: "triage" },
+    { key: "smartTriageDecisionModels", stage: "triage decision" },
+    { key: "smartTriageModels", stage: "triage chat" },
     { key: "strongModels", stage: "strong tier" },
 ]
 
@@ -549,7 +550,12 @@ export function createPage(deps: PageDeps): PageView {
                       top.append(el("span", "bh-tag", cursor.stage), el("span", "bh-item-time", `seq ${cursor.seq} | ${cursor.state}`))
                       card.append(top)
                       const last = runs.find((r) => r.stage === cursor.stage)
-                      if (last) card.append(el("div", "bh-item-sub", `last run ${formatAge(last.at)} - ${describeReason(last.reason)}`))
+                      if (last) {
+                          const triage = triageLabel(last)
+                          card.append(
+                              el("div", "bh-item-sub", `last run ${formatAge(last.at)} - ${describeReason(last.reason)}${triage ? ` | ${triage}` : ""}`),
+                          )
+                      }
                       return card
                   })
                 : [el("div", "bh-hint", session ? "No cursors yet." : "")]),
@@ -576,7 +582,7 @@ export function createPage(deps: PageDeps): PageView {
         if (config) {
             for (const { key, stage } of MODEL_STAGES) {
                 const chain = chainFor(config, key)
-                modelRows.push({ label: stage, value: chain.length > 0 ? chain.join(" -> ") : "plugin default chain" })
+                modelRows.push({ label: stage, value: chain.length > 0 ? chain.join(" -> ") : key === "smartTriageDecisionModels" ? "off" : "plugin default chain" })
             }
         }
         const seen = [...new Set(runs.map((r) => r.model).filter(Boolean))]

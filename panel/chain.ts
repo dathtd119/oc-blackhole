@@ -112,3 +112,36 @@ export function formatCount(value: number): string {
     if (value >= 1000) return `${Math.round(value / 1000)}K`
     return String(value)
 }
+
+/** True when the published catalog lists at least one decision-type model. */
+export function hasDecisionModels(catalog: ModelsPayload | null): boolean {
+    return catalog?.providers.some((p) => p.models.some((m) => m.kind === "decision")) ?? false
+}
+
+export interface TriageStatus {
+    /** Text after "Triage engine: ". */
+    text: string
+    tone: "success" | "warning" | "muted"
+    /** smartTriggers is not "model": decision/chat triage is inactive. */
+    needsEnable: boolean
+}
+
+/** Which engine decides observer triggers, derived from smartTriggers + the decision chain. */
+export function triageStatus(smartTriggers: unknown, decisionChain: readonly string[], chatChain: readonly string[]): TriageStatus {
+    if (smartTriggers !== "model") {
+        const mode = typeof smartTriggers === "string" ? smartTriggers : "off"
+        return {
+            text: mode === "heuristic" ? "off (Smart triggers = heuristic, models are not asked)" : "off (Smart triggers = off)",
+            tone: "warning",
+            needsEnable: true,
+        }
+    }
+    if (decisionChain.length > 0) {
+        return { text: `decision model ${decisionChain[0]}`, tone: "success", needsEnable: false }
+    }
+    return {
+        text: chatChain.length > 0 ? `chat models (${chatChain[0]} first)` : "chat models (plugin default chain)",
+        tone: "muted",
+        needsEnable: false,
+    }
+}

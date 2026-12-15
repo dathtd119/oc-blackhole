@@ -45,7 +45,7 @@ not compile extensions. After editing sources run `bun run build`.
   "plugin did not apply yet - is oc2-server running the new plugin?"). Ops the
   plugin rejects show with their error and a Dismiss button. Needs a plugin
   version that polls `<root>/inbox/`; older plugins simply never apply them.
-- **Page -> Activity**: cursors, cooldowns with remaining time, `lastRuns`
+- **Page -> Activity**: cursors, cooldowns with remaining time, `lastRuns` (with `triage: <engine> p=<probability>` when the plugin recorded it)
   ("why it ran"), models in use.
 - **Page -> Settings**: grouped form (Memory, Triggers, Models, Dropper,
   Injection, Timing & limits) with description, default, effective value,
@@ -74,7 +74,7 @@ plugin and served by the extension service at `GET /models`. Until it exists
 the picker shows "Model list not published yet; restart oc2-server to load the
 new plugin version, or type a model manually" and still accepts typed ids.
 
-The triage decision chain (Settings -> Triggers -> "Triage decision models") uses the same picker restricted to models the plugin marks `kind: "decision"`; chat pickers hide them. Configure the decision provider in opencode.jsonc first (external `/systemone` providers work) and type unlisted ones as `provider/model`.
+The triage decision chain (Settings -> Models -> "Decision models (triage)", right after the triage chat chain, with the threshold slider/number, a "Triage engine: ..." status line and an "Enable model triage" button when Smart triggers is not "model") uses the same picker restricted to models the plugin marks `kind: "decision"`; chat pickers hide them. Configure the decision provider in opencode.jsonc first (external `/systemone` providers work) and type unlisted ones as `provider/model`.
 
 ## Compaction
 

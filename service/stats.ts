@@ -60,6 +60,10 @@ export interface RunInfo {
     reason: string
     model: string
     ok: boolean
+    /** Observer only: what decided to fire ("decision:<model>" | "chat:<model>" | "heuristic"); absent for threshold runs. */
+    engine?: string
+    /** Decision-model P(true) when engine is decision:*. */
+    probability?: number
 }
 
 export interface SessionItems {
@@ -297,13 +301,18 @@ export function parseLastRuns(value: unknown): RunInfo[] {
         const stage = RUN_STAGES.find((s) => s === raw.stage)
         const at = finiteNumber(raw.at)
         if (!stage || at === null) continue
-        out.push({
+        const run: RunInfo = {
             stage,
             at,
             reason: cleanText(raw.reason)?.slice(0, 80) ?? "",
             model: cleanText(raw.model)?.slice(0, 200) ?? "",
             ok: raw.ok === true,
-        })
+        }
+        const engine = cleanText(raw.engine)?.slice(0, 200)
+        if (engine) run.engine = engine
+        const probability = finiteNumber(raw.probability)
+        if (probability !== null && probability >= 0 && probability <= 1) run.probability = probability
+        out.push(run)
     }
     out.sort((a, b) => b.at - a.at)
     return out.slice(0, LAST_RUNS_MAX)

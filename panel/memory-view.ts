@@ -346,6 +346,13 @@ export function reflectionCard(
     return card
 }
 
+/** "triage: decision:opencode/jev-1.13-free p=0.91" for runs the plugin attributed to a trigger engine. */
+export function triageLabel(run: RunInfo): string {
+    if (!run.engine) return ""
+    const p = run.probability !== undefined ? ` p=${run.probability.toFixed(2)}` : ""
+    return `triage: ${run.engine}${p}`
+}
+
 export function runCard(run: RunInfo): HTMLElement {
     const card = el("div", "bh-item bh-row")
     const head = el("div", "bh-row-head")
@@ -355,5 +362,7 @@ export function runCard(run: RunInfo): HTMLElement {
     head.append(stage, text, el("span", "bh-item-time", `${run.ok ? "ok" : "failed"} | ${formatAge(run.at)}`))
     card.append(head)
     if (run.model) card.append(el("div", "bh-item-sub bh-mono", run.model))
+    const triage = triageLabel(run)
+    if (triage) card.append(el("div", "bh-item-sub bh-mono", triage))
     return card
 }

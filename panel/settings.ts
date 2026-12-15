@@ -22,7 +22,7 @@ import {
 } from "../service/config-schema"
 import type { ConfigPayload, ConfigValue, FieldSpec } from "../service/config-schema"
 import type { ModelsPayload } from "../service/models"
-import { CHAIN_MAX, addToChain, displayName, inCatalog, moveInChain, removeFromChain, reorderChain } from "./chain"
+import { CHAIN_MAX, addToChain, displayName, hasDecisionModels, inCatalog, moveInChain, removeFromChain, reorderChain, triageStatus } from "./chain"
 import { icon } from "./icons"
 import type { IconName } from "./icons"
 import { mountModelPicker } from "./model-picker"
@@ -143,13 +143,57 @@ export function createSettings(deps: SettingsDeps): SettingsView {
         return groupsEl.querySelector<HTMLElement>(`[data-group="${groupId}"]`) as HTMLElement
     }
 
+    /** Triage engine status + "Enable model triage" (rebuilt only when its inputs change). */
+    const triageBox = el("div", "bh-triage")
+    let triageSignature = ""
+
+    function renderTriage(cfg: ConfigPayload): void {
+        const smart = cfg.effective.smartTriggers
+        const decision = Array.isArray(cfg.effective.smartTriageDecisionModels) ? (cfg.effective.smartTriageDecisionModels as string[]) : []
+        const chat = Array.isArray(cfg.effective.smartTriageModels) ? (cfg.effective.smartTriageModels as string[]) : []
+        const lock = cfg.envOverrides.smartTriggers
+        const signature = JSON.stringify([smart, decision, chat, lock, busy.has("smartTriggers")])
+        if (signature === triageSignature) return
+        triageSignature = signature
+        const status = triageStatus(smart, decision, chat)
+        const line = el("div", "bh-triage-status")
+        line.dataset.tone = status.tone
+        line.append(el("span", "bh-triage-label", "Triage engine: "), el("span", "bh-mono", status.text))
+        triageBox.replaceChildren(line)
+        if (status.needsEnable) {
+            const warn = el("div", "bh-banner bh-triage-warn")
+            warn.append(
+                icon("warning", 13),
+                el(
+                    "span",
+                    undefined,
+                    lock
+                        ? ` Smart triggers is locked by ${lock}; decision models are ignored until it is "model".`
+                        : ' Decision models are ignored because Smart triggers is not "model".',
+                ),
+            )
+            if (!lock) {
+                const host = el("span", "bh-triage-enable")
+                mountButton(host, {
+                    label: "Enable model triage",
+                    size: "xs",
+                    loading: busy.has("smartTriggers"),
+                    onClick: () => void run(["smartTriggers"], () => deps.save({ smartTriggers: "model" }, []), "Model triage enabled"),
+                })
+                warn.append(host)
+            }
+            triageBox.append(warn)
+        }
+    }
+
     for (const group of [...GROUPS, DISPLAY_GROUP]) {
         const section = el("details", "bh-group")
-        section.open = group.id === "memory" || group.id === "triggers" || group.id === DISPLAY_GROUP.id
+        section.open = group.id === "memory" || group.id === "triggers" || group.id === "models" || group.id === DISPLAY_GROUP.id
         const summary = el("summary", "bh-group-title", group.label)
         const body = el("div", "bh-group-body")
         body.dataset.group = group.id
         body.append(el("div", "bh-item-sub bh-group-desc", group.description))
+        if (group.id === "models") body.append(triageBox)
         section.append(summary, body)
         groupsEl.append(section)
     }
@@ -393,6 +437,11 @@ export function createSettings(deps: SettingsDeps): SettingsView {
             }
             editor.append(chips)
             editor.append(el("div", "bh-item-sub bh-chain-hint", "First is tried first; the next ones are fallbacks when it fails or is rate limited."))
+            if (spec.modelKind === "decision" && catalog?.available && !hasDecisionModels(catalog)) {
+                editor.append(
+                    el("div", "bh-banner bh-chain-hint", "No decision models listed. Enable the opencode provider or add a decision provider in opencode.jsonc (or type provider/model)."),
+                )
+            }
             if (!locked) {
                 const addHost = el("div", "bh-chain-add")
                 const add = el("button", "bh-mini bh-add")
@@ -447,6 +496,25 @@ export function createSettings(deps: SettingsDeps): SettingsView {
                 if (event.key === "Enter" && !save.isDisabled()) void doSave()
             })
             editor.append(input)
+            if (spec.kind === "ratio" && spec.min !== undefined && spec.max !== undefined && spec.max <= 1) {
+                const range = el("input", "bh-range")
+                range.type = "range"
+                range.min = String(spec.min)
+                range.max = String(spec.max)
+                range.step = "0.05"
+                range.value = String(Number(input.value) || spec.min)
+                range.disabled = disabled
+                range.setAttribute("aria-label", spec.label)
+                range.addEventListener("input", () => {
+                    input.value = range.value
+                    setDraft(range.value)
+                })
+                input.addEventListener("input", () => {
+                    const n = Number(input.value)
+                    if (Number.isFinite(n)) range.value = String(n)
+                })
+                editor.append(range)
+            }
         }
         row.append(editor)
 
@@ -586,6 +654,7 @@ export function createSettings(deps: SettingsDeps): SettingsView {
             catalogRequested = true
             void ensureCatalog(false)
         }
+        renderTriage(next)
         for (const spec of FIELDS) {
             const key = spec.key
             // Drop drafts that now equal the server baseline.

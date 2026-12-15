@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { afterEach, beforeEach, describe, it } from "node:test"
 import { validateField } from "../service/config-schema"
 import { MODELS_FILE, MODELS_FILE_MAX_BYTES, MODELS_PER_PROVIDER_MAX, PROVIDERS_MAX, parseModelsCatalog, readModelsCatalog } from "../service/models"
-import { addToChain, filterCatalog, inCatalog, isModelId, moveInChain, removeFromChain, reorderChain } from "../panel/chain"
+import { addToChain, filterCatalog, hasDecisionModels, inCatalog, isModelId, moveInChain, removeFromChain, reorderChain, triageStatus } from "../panel/chain"
 
 let dir: string
 beforeEach(() => {
@@ -190,5 +190,19 @@ describe("decision-kind models", () => {
         assert.deepEqual(decision.groups.map((g) => g.provider.id), ["sysone"])
         assert.deepEqual(decision.groups[0]?.models.map((m) => m.id), ["jev"])
         assert.deepEqual(filterCatalog(catalog, "haiku", true, "decision").groups, [])
+    })
+
+    it("detects decision models in the catalog", () => {
+        assert.equal(hasDecisionModels(parseModelsCatalog(JSON.stringify(withDecision))), true)
+        assert.equal(hasDecisionModels(null), false)
+    })
+
+    it("derives the triage engine from smartTriggers and the chains", () => {
+        const dec = ["opencode/jev-1.13-free"]
+        assert.deepEqual(triageStatus("model", dec, []), { text: "decision model opencode/jev-1.13-free", tone: "success", needsEnable: false })
+        assert.equal(triageStatus("model", [], ["a/b"]).text, "chat models (a/b first)")
+        assert.equal(triageStatus("model", [], []).needsEnable, false)
+        assert.equal(triageStatus("heuristic", dec, []).needsEnable, true)
+        assert.match(triageStatus("off", dec, []).text, /^off/)
     })
 })

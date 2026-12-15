@@ -1695,3 +1695,47 @@ html[data-bh-density="compact"] .bh-nav-btn .bh-icon {
 html[data-bh-density="compact"] .bh-picker-option {
   padding: 2px 6px;
 }
+
+/* ---------- triage status (Settings > Models) ---------- */
+
+.bh-triage {
+  margin-bottom: 8px;
+}
+
+.bh-triage-status {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+
+.bh-triage-status[data-tone="success"] .bh-mono {
+  color: var(--success-text, var(--status-success, currentColor));
+}
+
+.bh-triage-status[data-tone="warning"] .bh-mono {
+  color: var(--warning-text, var(--status-warning, currentColor));
+}
+
+.bh-triage-status[data-tone="muted"] .bh-mono {
+  color: var(--surface-muted-foreground, inherit);
+}
+
+.bh-triage-warn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bh-triage-warn > span:not(.bh-triage-enable) {
+  flex: 1 1 160px;
+}
+
+.bh-range {
+  width: min(100%, 360px);
+}
+
+html[data-bh-density="compact"] .bh-triage-status {
+  margin-bottom: 4px;
+}

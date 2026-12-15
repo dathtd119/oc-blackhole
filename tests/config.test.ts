@@ -197,7 +197,7 @@ describe("stats detail shape", () => {
             path.join(sdir, "state.json"),
             JSON.stringify({
                 lastRuns: [
-                    { stage: "observer", at: 10, reason: "threshold", model: "a/b", ok: true },
+                    { stage: "observer", at: 10, reason: "triage", model: "a/b", ok: true, engine: "decision:opencode/jev-1.13-free", probability: 0.91 },
                     { stage: "reflector", at: 20, reason: "signal:topic-shift", model: "c/d", ok: false },
                     { stage: "bogus", at: 30, reason: "x", model: "x", ok: true },
                     "junk",
@@ -209,6 +209,10 @@ describe("stats detail shape", () => {
         assert.equal(plain.session?.items, undefined)
         assert.equal(plain.session?.observations.length, 20)
         assert.deepEqual(plain.session?.lastRuns.map((r) => r.stage), ["reflector", "observer"])
+        const observer = plain.session?.lastRuns.find((r) => r.stage === "observer")
+        assert.equal(observer?.engine, "decision:opencode/jev-1.13-free")
+        assert.equal(observer?.probability, 0.91)
+        assert.equal(plain.session?.lastRuns.find((r) => r.stage === "reflector")?.engine, undefined)
         assert.equal(plain.allTime.sessionList[0]?.id, "ses_x")
 
         const full = stats.getStats("ses_x", Date.now(), true).session
@@ -233,7 +237,8 @@ describe("decision triage settings", () => {
         const chain = FIELDS.find((f) => f.key === "smartTriageDecisionModels")
         assert.equal(chain?.kind, "models")
         assert.equal(chain?.modelKind, "decision")
-        assert.equal(chain?.group, "triggers")
+        assert.equal(chain?.group, "models")
+        assert.equal(FIELDS.find((f) => f.key === "smartTriageDecisionThreshold")?.group, "models")
         assert.deepEqual(BUILTIN_DEFAULTS.smartTriageDecisionModels, [])
         assert.equal(BUILTIN_DEFAULTS.smartTriageDecisionThreshold, 0.6)
         assert.equal(FIELDS.filter((f) => f.modelKind === "decision").length, 1)

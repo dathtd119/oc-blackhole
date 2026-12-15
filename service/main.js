@@ -53,7 +53,7 @@ var FIELDS = [
     group: "triggers",
     kind: "enum",
     label: "Smart triggers",
-    description: "off: thresholds only. heuristic: early runs on conversation signals. model: a small model triages.",
+    description: "off: thresholds only. heuristic: early runs on conversation signals. model: a small model triages (pick it under Models > Decision models).",
     options: ["off", "heuristic", "model"],
     default: "heuristic"
   },
@@ -66,26 +66,6 @@ var FIELDS = [
     min: 0.2,
     max: 1,
     default: 0.5
-  },
-  models("smartTriageModels", "Triage models", "Models used by smartTriggers=model to decide whether to run."),
-  {
-    key: "smartTriageDecisionModels",
-    group: "triggers",
-    kind: "models",
-    label: "Triage decision models",
-    description: "Decision models tried before the chat triage (smartTriggers=model). Empty = off. Falls back to the triage models on any error.",
-    default: [],
-    modelKind: "decision"
-  },
-  {
-    key: "smartTriageDecisionThreshold",
-    group: "triggers",
-    kind: "ratio",
-    label: "Decision threshold",
-    description: "Run the observer when the decision model's probability is at least this (0.5-0.95).",
-    min: 0.5,
-    max: 0.95,
-    default: 0.6
   },
   {
     key: "autoReflect",
@@ -101,6 +81,26 @@ var FIELDS = [
   models("observerModels", "Observer models", "Chain for the observer stage."),
   models("reflectorModels", "Reflector models", "Chain for the reflector stage."),
   models("dropperModels", "Dropper models", "Chain for the dropper stage."),
+  models("smartTriageModels", "Triage chat models (fallback)", "Chat models used by smartTriggers=model when no decision model answers."),
+  {
+    key: "smartTriageDecisionModels",
+    group: "models",
+    kind: "models",
+    label: "Decision models (triage)",
+    description: "Used first for the observer-trigger yes/no check; chat models are the fallback. Empty = off. Needs Smart triggers = model.",
+    default: [],
+    modelKind: "decision"
+  },
+  {
+    key: "smartTriageDecisionThreshold",
+    group: "models",
+    kind: "ratio",
+    label: "Decision threshold",
+    description: "Run the observer when the decision model's probability is at least this (0.5-0.95).",
+    min: 0.5,
+    max: 0.95,
+    default: 0.6
+  },
   models("strongModels", "Strong models", "Chain used for large inputs (see tier threshold)."),
   int("tierStrongAboveTokens", "models", "Strong tier above", "Input tokens above which the strong chain is used.", 30000, "tokens"),
   int("reflectStrongMinObservations", "models", "Reflect strong min observations", "Observations at which the reflector prefers strong models.", 25),
@@ -835,13 +835,20 @@ function parseLastRuns(value) {
     const at = finiteNumber(raw.at);
     if (!stage || at === null)
       continue;
-    out.push({
+    const run = {
       stage,
       at,
       reason: cleanText(raw.reason)?.slice(0, 80) ?? "",
       model: cleanText(raw.model)?.slice(0, 200) ?? "",
       ok: raw.ok === true
-    });
+    };
+    const engine = cleanText(raw.engine)?.slice(0, 200);
+    if (engine)
+      run.engine = engine;
+    const probability = finiteNumber(raw.probability);
+    if (probability !== null && probability >= 0 && probability <= 1)
+      run.probability = probability;
+    out.push(run);
   }
   out.sort((a, b) => b.at - a.at);
   return out.slice(0, LAST_RUNS_MAX);
