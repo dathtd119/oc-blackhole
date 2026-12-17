@@ -660,22 +660,6 @@ html[data-oc-surface="page"] body {
   overflow-wrap: anywhere;
 }
 
-.bh-settings-entry {
-  border-radius: calc(var(--radius, 9px) + 2px);
-  background: color-mix(in srgb, var(--primary, currentColor) 10%, transparent);
-  padding: 6px 10px;
-  margin-bottom: 8px;
-  font-size: 0.75rem;
-}
-
-.bh-status-settings {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 2px 10px 6px;
-}
-
 /* ---------- rail panel (sidebar tab): bottom nav bar ---------- */
 
 .bh-rail {

@@ -48,6 +48,59 @@ export function reorderChain(list: readonly string[], from: number, to: number):
     return moveInChain(list, from, to - from)
 }
 
+/**
+ * Effective chain of a stage: its own list followed by every default model not
+ * already present (first occurrence wins, order kept). Mirrors the plugin.
+ */
+export function mergedChain(own: readonly string[], defaults: readonly string[]): string[] {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const id of [...own, ...defaults]) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        out.push(id)
+    }
+    return out
+}
+
+/** Default models that would be appended after `own` (empty = nothing falls back). */
+export function fallbackTail(own: readonly string[], defaults: readonly string[]): string[] {
+    return mergedChain(own, defaults).slice(new Set(own).size)
+}
+
+/**
+ * True when the plugin-reported `effective` value differs from what config.json
+ * implies. For the fallback stage chains the plugin reports the merged chain, so
+ * the file's own list is merged with `defaults` before comparing; an unset own
+ * list means effective == defaults.
+ */
+export function differsFromEffective(
+    fileValue: unknown,
+    effectiveValue: unknown,
+    merged: boolean,
+    defaults: readonly string[],
+): boolean {
+    const expected = merged ? mergedChain(Array.isArray(fileValue) ? (fileValue as string[]) : [], defaults) : fileValue
+    return JSON.stringify(expected) !== JSON.stringify(effectiveValue)
+}
+
+/** Chains that show only their own config.json list (empty = inherits Default models / feature off). */
+export const OWN_ONLY_KEYS: readonly string[] = ["observerModels", "reflectorModels", "dropperModels", "smartTriageModels", "strongModels"]
+
+/**
+ * What an own-only chain row edits and shows: the file's own list (empty when
+ * unset). An env-locked value is in force, so it is shown as-is (read-only).
+ */
+export function ownChain(fileValue: unknown, effectiveValue: unknown, locked: boolean): string[] {
+    const v = locked ? effectiveValue : fileValue
+    return Array.isArray(v) ? [...(v as string[])] : []
+}
+
+/** Save plan for a chain draft: an own-only chain emptied to [] unsets its key. */
+export function chainSavePlan(key: string, list: readonly string[]): { action: "unset" } | { action: "set"; value: string[] } {
+    return OWN_ONLY_KEYS.includes(key) && list.length === 0 ? { action: "unset" } : { action: "set", value: [...list] }
+}
+
 export interface CatalogGroup {
     provider: CatalogProvider
     models: CatalogModel[]

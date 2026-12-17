@@ -13,7 +13,7 @@ import { addButtonIcon, icon } from "./icons"
 import { observationCard, priorityLegend, reflectionCard, reflectionLinks, runCard, triageLabel } from "./memory-view"
 import type { CardOptions } from "./memory-view"
 import type { SettingsView } from "./settings"
-import { describeReason, el, formatAge, formatTokens, formatUntil, limitRow, renderMetrics, shortId } from "./util"
+import { autoCompactionRows, describeReason, el, formatAge, formatTokens, formatUntil, limitRow, renderMetrics, shortId } from "./util"
 import type { MetricRow } from "./util"
 
 export interface PageState {
@@ -520,8 +520,8 @@ export function createPage(deps: PageDeps): PageView {
 
         const rows: MetricRow[] = []
         if (session) {
+            if (session.memory !== null) rows.push({ label: "Memory", value: `${session.memory ? "on" : "off"} (session override)` })
             rows.push(
-                { label: "Memory", value: session.memory === true ? "on (session override)" : session.memory === false ? "off (session override)" : "default" },
                 { label: "Injected", value: session.injected ? "yes" : "no" },
                 { label: "Last compaction", value: session.lastCompactionAt ? formatAge(session.lastCompactionAt) : "never" },
                 {
@@ -530,6 +530,7 @@ export function createPage(deps: PageDeps): PageView {
                     ...(session.lastFreedTokens ? { tone: "success" as const } : {}),
                 },
             )
+            rows.push(...autoCompactionRows(session.autoCompaction))
             if (session.idleCompactedAt) rows.push({ label: "Idle compaction", value: formatAge(session.idleCompactedAt) })
         }
         renderMetrics(stateMetrics, rows)
@@ -631,7 +632,6 @@ export function createPage(deps: PageDeps): PageView {
             statsStrip.replaceChildren()
             return
         }
-        const memory = session.memory === true ? "on" : session.memory === false ? "off" : "default"
         statsStrip.replaceChildren(
             chip("obs", String(session.observationCount)),
             chip("refl", String(session.reflectionCount)),
@@ -639,7 +639,7 @@ export function createPage(deps: PageDeps): PageView {
             chip("freed", session.lastFreedTokens !== null ? `~${formatTokens(session.lastFreedTokens)}` : "-", session.lastFreedTokens ? "success" : undefined),
             chip("injected", session.injected ? "yes" : "no"),
             compactionChip(session),
-            chip("memory", memory, session.memory === false ? "warning" : undefined),
+            ...(session.memory !== null ? [chip("memory", session.memory ? "on" : "off", session.memory ? undefined : "warning")] : []),
         )
     }
 

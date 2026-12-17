@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { afterEach, beforeEach, describe, it } from "node:test"
 import { validateField } from "../service/config-schema"
 import { MODELS_FILE, MODELS_FILE_MAX_BYTES, MODELS_PER_PROVIDER_MAX, PROVIDERS_MAX, parseModelsCatalog, readModelsCatalog } from "../service/models"
-import { addToChain, filterCatalog, hasDecisionModels, inCatalog, isModelId, moveInChain, removeFromChain, reorderChain, triageStatus } from "../panel/chain"
+import { OWN_ONLY_KEYS, addToChain, chainSavePlan, differsFromEffective, ownChain, fallbackTail, filterCatalog, hasDecisionModels, inCatalog, isModelId, mergedChain, moveInChain, removeFromChain, reorderChain, triageStatus } from "../panel/chain"
 
 let dir: string
 beforeEach(() => {
@@ -96,6 +96,58 @@ describe("readModelsCatalog", () => {
         const capped = parseModelsCatalog(JSON.stringify({ version: 1, providers }))
         assert.equal(capped.providers.length, PROVIDERS_MAX)
         assert.equal(capped.providers[0]?.models.length, MODELS_PER_PROVIDER_MAX)
+    })
+})
+
+describe("default models fallback", () => {
+    it("appends defaults not already present, keeping first occurrence and order", () => {
+        assert.deepEqual(mergedChain(["x/1", "d/b"], ["d/a", "d/b", "d/c"]), ["x/1", "d/b", "d/a", "d/c"])
+        assert.deepEqual(mergedChain([], ["d/a", "d/b"]), ["d/a", "d/b"])
+        assert.deepEqual(mergedChain(["x/1"], []), ["x/1"])
+        assert.deepEqual(mergedChain(["x/1", "x/1"], ["x/1"]), ["x/1"])
+    })
+
+    it("fallbackTail lists only what would be appended", () => {
+        assert.deepEqual(fallbackTail(["x/1", "d/b"], ["d/a", "d/b", "d/c"]), ["d/a", "d/c"])
+        assert.deepEqual(fallbackTail(["d/a"], ["d/a"]), [])
+        assert.deepEqual(fallbackTail(["x/1"], []), [])
+    })
+})
+
+describe("pending reload comparison", () => {
+    const defaults = ["d/a", "d/b"]
+    it("own list + defaults equal to effective is not pending", () => {
+        assert.equal(differsFromEffective(["x/1", "d/b"], ["x/1", "d/b", "d/a"], true, defaults), false)
+    })
+    it("a different effective chain is pending", () => {
+        assert.equal(differsFromEffective(["x/1"], ["x/1"], true, defaults), true)
+    })
+    it("unset own list means effective equals defaults", () => {
+        assert.equal(differsFromEffective(undefined, ["d/a", "d/b"], true, defaults), false)
+        assert.equal(differsFromEffective(undefined, ["x/1"], true, defaults), true)
+    })
+    it("defaults drafted in file are the merge base; other keys compare raw", () => {
+        assert.equal(differsFromEffective(["x/1"], ["x/1", "f/z"], true, ["f/z"]), false)
+        assert.equal(differsFromEffective(["a/1"], ["a/1"], false, defaults), false)
+        assert.equal(differsFromEffective(["a/1"], ["a/1", "d/a"], false, defaults), true)
+    })
+})
+
+describe("own-only chains", () => {
+    it("shows only the file's own list; unset renders empty", () => {
+        assert.deepEqual(ownChain(["x/1"], ["x/1", "d/a"], false), ["x/1"])
+        assert.deepEqual(ownChain(undefined, ["d/a", "d/b"], false), [])
+        assert.deepEqual(ownChain(undefined, "junk", false), [])
+    })
+    it("env-locked values are shown from effective", () => {
+        assert.deepEqual(ownChain(["f/1"], ["e/1", "d/a"], true), ["e/1", "d/a"])
+    })
+    it("removing the last chip unsets the key; other chains keep set", () => {
+        assert.deepEqual(chainSavePlan("observerModels", []), { action: "unset" })
+        assert.deepEqual(chainSavePlan("strongModels", []), { action: "unset" })
+        assert.deepEqual(chainSavePlan("observerModels", ["x/1"]), { action: "set", value: ["x/1"] })
+        assert.deepEqual(chainSavePlan("models", []), { action: "set", value: [] })
+        assert.ok(OWN_ONLY_KEYS.includes("smartTriageModels") && !OWN_ONLY_KEYS.includes("smartTriageDecisionModels"))
     })
 })
 

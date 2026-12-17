@@ -22,7 +22,7 @@ import {
 } from "../service/config-schema"
 import type { ConfigPayload, ConfigValue, FieldSpec } from "../service/config-schema"
 import type { ModelsPayload } from "../service/models"
-import { CHAIN_MAX, addToChain, displayName, hasDecisionModels, inCatalog, moveInChain, removeFromChain, reorderChain, triageStatus } from "./chain"
+import { CHAIN_MAX, OWN_ONLY_KEYS, addToChain, chainSavePlan, differsFromEffective, displayName, fallbackTail, hasDecisionModels, inCatalog, moveInChain, ownChain, removeFromChain, reorderChain, triageStatus } from "./chain"
 import { icon } from "./icons"
 import type { IconName } from "./icons"
 import { mountModelPicker } from "./model-picker"
@@ -74,7 +74,15 @@ export function formatConfigValue(spec: FieldSpec, value: ConfigValue | undefine
 
 /** The value the form edits: the user's own setting when present, else the effective one. */
 export function baselineFor(config: ConfigPayload, key: string): ConfigValue | undefined {
+    if (OWN_ONLY_KEYS.includes(key)) return ownChain(config.file[key], config.effective[key], Boolean(config.envOverrides[key]))
     return key in config.file ? config.file[key] : config.effective[key]
+}
+
+/** Chat chains that get the Default models list appended as a fallback. */
+const FALLBACK_STAGE_KEYS = ["observerModels", "reflectorModels", "dropperModels", "smartTriageModels"]
+
+function toStringList(value: ConfigValue | undefined): string[] {
+    return Array.isArray(value) ? [...value] : []
 }
 
 function toDraft(spec: FieldSpec, value: ConfigValue | undefined): Draft {
@@ -315,23 +323,16 @@ export function createSettings(deps: SettingsDeps): SettingsView {
         head.append(el("span", "bh-field-label", spec.label), el("span", "bh-field-key bh-mono", key))
         if (locked) head.append(badge("env locked", "warning", `Overridden by environment variable ${locked}`))
         else if (inFile) head.append(badge("customized", "primary"))
-        if (!locked && cfg.pluginReported && inFile && JSON.stringify(cfg.file[key]) !== JSON.stringify(cfg.effective[key])) {
+        const fileDefaults = toStringList(cfg.envOverrides.models ? cfg.effective.models : (cfg.file.models ?? cfg.effective.models))
+        if (!locked && cfg.pluginReported && inFile && differsFromEffective(cfg.file[key], cfg.effective[key], FALLBACK_STAGE_KEYS.includes(key), fileDefaults)) {
             head.append(badge("pending reload", "info", "config.json differs from what the plugin reports; it reloads within ~2s"))
         }
         const desc = el("div", "bh-item-sub bh-field-desc", spec.description)
         desc.title = spec.description
-        head.title = spec.description
         row.append(head, desc)
 
-        const meta = el("div", "bh-field-meta")
-        const defaultText = formatConfigValue(spec, cfg.defaults[key])
         const effectiveText = formatConfigValue(spec, cfg.effective[key])
-        meta.append(
-            el("span", undefined, defaultText === effectiveText ? `default (in use): ${defaultText}` : `default: ${defaultText}`),
-            ...(defaultText === effectiveText ? [] : [el("span", undefined, `effective: ${effectiveText}`)]),
-        )
-        if (locked) meta.append(el("span", undefined, `locked by ${locked}`))
-        row.append(meta)
+        head.title = `${spec.description} Effective: ${effectiveText}`
 
         const disabled = Boolean(locked) || isBusy
         const syncButtons = (): void => {
@@ -372,7 +373,7 @@ export function createSettings(deps: SettingsDeps): SettingsView {
             const list = Array.isArray(draft) ? draft : []
             const update = (next: string[]): void => {
                 setDraft(next)
-                rerender([key])
+                rerender(key === "models" ? ["models", ...FALLBACK_STAGE_KEYS] : [key])
             }
             const effective = Array.isArray(cfg.effective[key]) ? (cfg.effective[key] as string[]) : []
             const chips = el("ol", "bh-chain")
@@ -432,10 +433,16 @@ export function createSettings(deps: SettingsDeps): SettingsView {
                 chips.append(chip)
             })
             if (list.length === 0) {
-                const empty = el("li", "bh-chain-empty", "Empty: the plugin's default chain is used.")
+                const empty = el("li", "bh-chain-empty", key === "strongModels" ? "Empty: strong tier off" : FALLBACK_STAGE_KEYS.includes(key) ? "Empty: uses Default models" : "Empty: the plugin's default chain is used.")
                 chips.append(empty)
             }
             editor.append(chips)
+            if (FALLBACK_STAGE_KEYS.includes(key) && list.length > 0) {
+                const defaultsDraft = drafts.get("models")
+                const defaults = Array.isArray(defaultsDraft) ? defaultsDraft : toStringList(cfg.envOverrides.models ? cfg.effective.models : baselineFor(cfg, "models"))
+                const tail = fallbackTail(list, defaults)
+                if (tail.length > 0) editor.append(el("div", "bh-item-sub bh-chain-hint", `Then falls back to: ${tail.join(" -> ")}`))
+            }
             editor.append(el("div", "bh-item-sub bh-chain-hint", "First is tried first; the next ones are fallbacks when it fails or is rate limited."))
             if (spec.modelKind === "decision" && catalog?.available && !hasDecisionModels(catalog)) {
                 editor.append(
@@ -575,9 +582,15 @@ export function createSettings(deps: SettingsDeps): SettingsView {
                 errorEl.textContent = checked.error
                 return
             }
+            const plan = Array.isArray(checked.value) ? chainSavePlan(key, checked.value as string[]) : null
             await run(
                 [key],
-                () => (isLocal(key) ? saveLocal(key, checked.value as number | boolean) : deps.save({ [key]: checked.value }, [])),
+                () =>
+                    isLocal(key)
+                        ? saveLocal(key, checked.value as number | boolean)
+                        : plan?.action === "unset"
+                          ? deps.reset([key])
+                          : deps.save({ [key]: checked.value }, []),
                 `${spec.label} saved`,
             )
         }

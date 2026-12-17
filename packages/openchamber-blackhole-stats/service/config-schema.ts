@@ -34,7 +34,7 @@ export interface FieldSpec {
 export const GROUPS: readonly { id: GroupId; label: string; description: string }[] = [
     { id: "memory", label: "Memory", description: "Global on/off switch for observational memory." },
     { id: "triggers", label: "Triggers", description: "When the observer, reflector and pool trimming run." },
-    { id: "models", label: "Models", description: "Ordered provider/model chains per stage. Empty means the plugin's default chain." },
+    { id: "models", label: "Models", description: "Ordered provider/model chains per stage. An empty stage list uses Default models." },
     { id: "dropper", label: "Dropper", description: "How the observations pool is trimmed." },
     { id: "injection", label: "Injection", description: "How much memory is injected into the prompt." },
     { id: "timing", label: "Timing & limits", description: "Input caps, cooldowns and timeouts." },
@@ -82,7 +82,7 @@ export const FIELDS: readonly FieldSpec[] = [
         kind: "enum",
         label: "Compaction owner",
         description:
-            "native: OpenCode compacts at its own threshold. blackhole: Blackhole requests compaction at the threshold below and on idle; needs compaction.auto=false in opencode.jsonc.",
+            "native: OpenCode compacts at its own threshold; /compact runs the plain native compact. blackhole: Blackhole requests compaction at the threshold below and on idle, and owns /compact (guard, back-off, last-compaction chip); /compact-native always runs OpenCode's native compact. Needs compaction.auto=false in opencode.jsonc.",
         options: ["native", "blackhole"],
         default: "native",
     },
@@ -126,11 +126,11 @@ export const FIELDS: readonly FieldSpec[] = [
     int("reflectMinObservations", "triggers", "Reflect min observations", "Observations required for an automatic reflection.", 12),
     int("reflectMinHighPriority", "triggers", "Reflect min high-priority", "High-priority observations that justify an automatic reflection.", 4),
     // Models
-    models("models", "Default models", "Fallback chain for any stage without its own list."),
-    models("observerModels", "Observer models", "Chain for the observer stage."),
-    models("reflectorModels", "Reflector models", "Chain for the reflector stage."),
-    models("dropperModels", "Dropper models", "Chain for the dropper stage."),
-    models("smartTriageModels", "Triage chat models (fallback)", "Chat models used by smartTriggers=model when no decision model answers."),
+    models("models", "Default models", "Default models: used as the fallback after every stage list."),
+    models("observerModels", "Observer models", "Chain for the observer stage. Default models: used as the fallback after every stage list."),
+    models("reflectorModels", "Reflector models", "Chain for the reflector stage. Default models: used as the fallback after every stage list."),
+    models("dropperModels", "Dropper models", "Chain for the dropper stage. Default models: used as the fallback after every stage list."),
+    models("smartTriageModels", "Triage chat models (fallback)", "Chat models used by smartTriggers=model when no decision model answers. Default models: used as the fallback after every stage list."),
     {
         key: "smartTriageDecisionModels",
         group: "models",

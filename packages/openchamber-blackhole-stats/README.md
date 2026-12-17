@@ -19,9 +19,18 @@ not compile extensions. After editing sources run `bun run build`.
 ## What it shows
 
 - **Session**: observation count by priority, reflections, archived, token
-  estimates (chars / 4), memory override (on/off/default), last compaction,
-  last freed tokens, whether memory is injected, observer/reflector/dropper
-  cursors.
+  estimates (chars / 4), memory override (shown only when the session has one:
+  on/off), last compaction, last freed tokens, whether memory is injected,
+  observer/reflector/dropper cursors.
+- **Auto compaction**: context use vs `compactThresholdPct` and the next idle
+  compaction (`in 41m` / `due` / `off (reason)`; native mode: "handled by
+  OpenCode"). The plugin publishes the snapshot as `autoCompaction` in
+  `<sessionID>/state.json` (on turn start/end, compaction end/failure, idle
+  fire); the panel only formats it. The idle countdown is computed from the
+  absolute `idle.dueAt` against the browser clock on every render (poll every
+  4s); the context numbers are as of `autoCompaction.at` (the last turn end /
+  compaction event) and the row says `(as of Nm ago)` when older than a minute.
+  Old plugin versions publish nothing: the row shows "unknown".
 - **Observations / Reflections**: newest first (pinned observations first);
   the card and page show the last N (default 10, setting "Display -> Recent
   items shown"); "+N older" / "Show more" / "Show all" expand the list.
@@ -54,17 +63,16 @@ not compile extensions. After editing sources run `bun run build`.
   plugin: env > config.json > plugin options > defaults. If the plugin has not
   written `effective-config.json` yet, the page shows a banner (restart
   oc2-server) and uses the built-in defaults table. The tab bar is always
-  shown; if `/config` fails the tab shows the error with Retry. The rail panel
-  and the status card carry a "Settings" entry that says how to reach it
-  (the SDK cannot open a page from a frame): Extension pages menu -> Blackhole ->
-  Settings. The **Display** group (recent items shown, 3-200) is a UI-only
+  shown; if `/config` fails the tab shows the error with Retry. The Work
+  Status card is information only (no Settings button or hint); Settings live in
+  the Blackhole sidebar tab (bottom nav) or the page. The **Display** group (recent items shown, 3-200) is a UI-only
   preference stored with `host.storage` (instance scope, no capability), never
   in `config.json`.
 
 ## Model picker
 
 Settings -> Models lists each stage's chain as ordered chips (first = tried
-first, the rest are fallbacks). "Add model" opens a searchable picker grouped by
+first, the rest are fallbacks). Default models are appended after every stage chain as a fallback; each stage shows a muted "Then falls back to: ..." line. "Add model" opens a searchable picker grouped by
 provider (type to filter provider or model name, arrows / Enter / Esc, context
 size and variants shown, connected providers only unless "Show unconnected
 providers" is on, models already in use highlighted). Ids that are not in the

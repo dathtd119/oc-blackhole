@@ -1,5 +1,7 @@
 /** Shared DOM + formatting helpers for the Blackhole panel, card and page. */
 
+import type { AutoCompaction } from "../service/stats"
+
 export function el<K extends keyof HTMLElementTagNameMap>(
     tag: K,
     className?: string,
@@ -38,6 +40,51 @@ export function formatUntil(iso: string): string {
     if (minutes < 60) return `${minutes}m`
     const hours = Math.floor(minutes / 60)
     return `${hours}h ${minutes % 60}m`
+}
+
+/** "41m" / "1h 5m" for a remaining duration in ms (minutes rounded up, same as the plugin's text status). */
+export function formatRemaining(ms: number): string {
+    const m = Math.ceil(ms / 60_000)
+    return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`
+}
+
+/** Next idle compaction from the plugin's absolute `dueAt` against `now` (so it never goes stale between polls). */
+export function idleCountdown(auto: AutoCompaction, now: number = Date.now()): string {
+    if (auto.idle.dueAt === null) return `off (${auto.idle.off ?? "unknown"})`
+    const left = auto.idle.dueAt - now
+    return left <= 0 ? "due" : `in ${formatRemaining(left)}`
+}
+
+/** Context use vs the compaction threshold, from the plugin's snapshot. Context is as of `auto.at`. */
+export function contextLine(auto: AutoCompaction): string {
+    if (auto.mode !== "blackhole") return "handled by OpenCode (native mode)"
+    if (!auto.owned) return `at ${auto.thresholdPct}%: off (backed off, native auto compaction owns it)`
+    const u = auto.context
+    if (!u) return `unknown, auto compaction at ${auto.thresholdPct}%`
+    const pct = Math.round((u.measured / u.limit) * 100)
+    const left = Math.max(0, (u.limit * auto.thresholdPct) / 100 - u.measured)
+    const tail = (u.measured / u.limit) * 100 >= auto.thresholdPct ? "threshold reached" : `about ${formatTokens(left)} tokens left`
+    return `${pct}% of window, auto compaction at ${auto.thresholdPct}% (${tail})`
+}
+
+/** Rows for the status card detail and the Activity tab; "unknown" when the plugin has not published a snapshot. */
+export function autoCompactionRows(auto: AutoCompaction | null, now: number = Date.now()): MetricRow[] {
+    if (!auto) return [{ label: "Auto compaction", value: "unknown (not published yet)" }]
+    const age = formatAge(auto.at)
+    const stale = auto.mode === "blackhole" && auto.owned && age && age !== "just now" ? ` (as of ${age})` : ""
+    return [
+        { label: "Auto compaction", value: `${contextLine(auto)}${stale}` },
+        { label: "Next idle compaction", value: idleCountdown(auto, now) },
+    ]
+}
+
+/** Short bit for the collapsed status card line. */
+export function autoCompactionBrief(auto: AutoCompaction | null, now: number = Date.now()): string | null {
+    if (!auto) return null
+    const idle = auto.idle.dueAt === null ? "idle compaction off" : `idle compaction ${idleCountdown(auto, now)}`
+    return auto.mode === "blackhole" && auto.owned && auto.context
+        ? `context ${Math.round((auto.context.measured / auto.context.limit) * 100)}%/${auto.thresholdPct}%, ${idle}`
+        : idle
 }
 
 /** "why it ran" label for a lastRuns reason. */

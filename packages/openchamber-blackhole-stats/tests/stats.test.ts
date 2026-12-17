@@ -195,3 +195,29 @@ describe("lastCompactionFailure", () => {
         assert.equal(store.getStats("ses_h").session?.lastCompactionFailure, null)
     })
 })
+
+describe("autoCompaction snapshot", () => {
+    it("is surfaced from state.json, null when absent or malformed", () => {
+        const snap = {
+            at: 1000,
+            mode: "blackhole",
+            thresholdPct: 70,
+            owned: true,
+            idle: { dueAt: 5000, off: null },
+            context: { measured: 480, limit: 1000 },
+        }
+        write("ses_ac1/state.json", { autoCompaction: snap })
+        write("ses_ac2/state.json", { memory: true })
+        write("ses_ac3/state.json", { autoCompaction: { at: "x", mode: "blackhole", thresholdPct: 70, idle: {} } })
+        write("ses_ac4/state.json", {
+            autoCompaction: { ...snap, idle: { dueAt: null, off: "not armed" }, context: { measured: 5, limit: 0 } },
+        })
+        const store = new StatsStore(dir)
+        assert.deepEqual(store.getStats("ses_ac1").session?.autoCompaction, snap)
+        assert.equal(store.getStats("ses_ac2").session?.autoCompaction, null)
+        assert.equal(store.getStats("ses_ac3").session?.autoCompaction, null)
+        const four = store.getStats("ses_ac4").session?.autoCompaction
+        assert.deepEqual(four?.idle, { dueAt: null, off: "not armed" })
+        assert.equal(four?.context, null)
+    })
+})

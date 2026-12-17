@@ -34,7 +34,7 @@ var FIELDS = [
     group: "triggers",
     kind: "enum",
     label: "Compaction owner",
-    description: "native: OpenCode compacts at its own threshold. blackhole: Blackhole requests compaction at the threshold below and on idle; needs compaction.auto=false in opencode.jsonc.",
+    description: "native: OpenCode compacts at its own threshold; /compact runs the plain native compact. blackhole: Blackhole requests compaction at the threshold below and on idle, and owns /compact (guard, back-off, last-compaction chip); /compact-native always runs OpenCode's native compact. Needs compaction.auto=false in opencode.jsonc.",
     options: ["native", "blackhole"],
     default: "native"
   },
@@ -77,11 +77,11 @@ var FIELDS = [
   },
   int("reflectMinObservations", "triggers", "Reflect min observations", "Observations required for an automatic reflection.", 12),
   int("reflectMinHighPriority", "triggers", "Reflect min high-priority", "High-priority observations that justify an automatic reflection.", 4),
-  models("models", "Default models", "Fallback chain for any stage without its own list."),
-  models("observerModels", "Observer models", "Chain for the observer stage."),
-  models("reflectorModels", "Reflector models", "Chain for the reflector stage."),
-  models("dropperModels", "Dropper models", "Chain for the dropper stage."),
-  models("smartTriageModels", "Triage chat models (fallback)", "Chat models used by smartTriggers=model when no decision model answers."),
+  models("models", "Default models", "Default models: used as the fallback after every stage list."),
+  models("observerModels", "Observer models", "Chain for the observer stage. Default models: used as the fallback after every stage list."),
+  models("reflectorModels", "Reflector models", "Chain for the reflector stage. Default models: used as the fallback after every stage list."),
+  models("dropperModels", "Dropper models", "Chain for the dropper stage. Default models: used as the fallback after every stage list."),
+  models("smartTriageModels", "Triage chat models (fallback)", "Chat models used by smartTriggers=model when no decision model answers. Default models: used as the fallback after every stage list."),
   {
     key: "smartTriageDecisionModels",
     group: "models",
@@ -796,8 +796,30 @@ function parseLedger(value) {
     cursors
   };
 }
+function parseAutoCompaction(value) {
+  if (!isRecord3(value))
+    return null;
+  const at = finiteNumber(value.at);
+  const thresholdPct = finiteNumber(value.thresholdPct);
+  if (at === null || thresholdPct === null || !isRecord3(value.idle))
+    return null;
+  const mode = value.mode === "blackhole" ? "blackhole" : value.mode === "native" ? "native" : null;
+  if (!mode)
+    return null;
+  const dueAt = finiteNumber(value.idle.dueAt);
+  const off = cleanText(value.idle.off)?.slice(0, 120) ?? null;
+  let context = null;
+  if (isRecord3(value.context)) {
+    const measured = finiteNumber(value.context.measured);
+    const limit = finiteNumber(value.context.limit);
+    if (measured !== null && limit !== null && limit > 0 && measured >= 0)
+      context = { measured, limit };
+  }
+  return { at, mode, thresholdPct, owned: value.owned === true, idle: { dueAt, off: dueAt === null ? off ?? "unknown" : null }, context };
+}
 function parseState(value) {
   const state = {
+    autoCompaction: null,
     memory: null,
     lastCompactionAt: null,
     lastFreedTokens: null,
@@ -814,6 +836,7 @@ function parseState(value) {
   state.lastFreedTokens = finiteNumber(value.lastFreedTokens);
   state.injected = typeof value.injectedHash === "string" && value.injectedHash.length > 0;
   state.idleCompactedAt = finiteNumber(value.idleCompactedAt);
+  state.autoCompaction = parseAutoCompaction(value.autoCompaction);
   state.lastRuns = parseLastRuns(value.lastRuns);
   const failure = value.lastCompactionFailure;
   if (isRecord3(failure)) {

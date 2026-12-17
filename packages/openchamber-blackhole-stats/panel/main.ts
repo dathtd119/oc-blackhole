@@ -39,13 +39,10 @@ import { createPage } from "./page"
 import type { PageView } from "./page"
 import { createSettings } from "./settings"
 import type { SettingsView } from "./settings"
-import { el, formatAge, formatTokens, formatUntil, limitRow, renderMetrics } from "./util"
+import { autoCompactionBrief, autoCompactionRows, el, formatAge, formatTokens, formatUntil, limitRow, renderMetrics } from "./util"
 import type { MetricRow } from "./util"
 
 const POLL_MS = 4000
-const PANEL_ID = "oc-blackhole"
-/** Storage key: another surface asks the sidebar tab to switch tabs (consumed on the next poll/visibility). */
-const OPEN_TAB_KEY = "ui.openTab"
 
 const host = connectHost()
 const rootElement = document.querySelector<HTMLElement>("#root")
@@ -137,16 +134,6 @@ function applyRecentLimit(next: number): void {
     cardVisible.observations = cardVisible.reflections = next
 }
 
-/** Where to find Settings: the SDK cannot open a page from a frame, so say how. */
-function settingsEntry(): HTMLElement {
-    const box = el("div", "bh-settings-entry")
-    box.append(
-        el("strong", undefined, "Settings"),
-        el("span", undefined, " live in the Blackhole sidebar tab (bottom nav -> Settings)."),
-    )
-    return box
-}
-
 // ---------------------------------------------------------------- dom helpers
 
 function section(title: string, ...content: HTMLElement[]): { node: HTMLElement; meta: HTMLElement } {
@@ -182,47 +169,12 @@ function mountStatus(): void {
         render()
         if (statusExpanded) void refreshStats()
     })
-    const settingsRow = el("div", "bh-status-settings")
-    const settingsButton = el("button", "bh-mini")
-    settingsButton.append(icon("settings", 12), el("span", undefined, " Settings"))
-    settingsButton.setAttribute("aria-label", "Open Blackhole Settings")
-    settingsButton.type = "button"
-    settingsButton.title = "Open the Blackhole sidebar tab on Settings"
-    const settingsHint = settingsEntry()
-    settingsButton.addEventListener("click", () => {
-        void openSettingsTab()
-    })
-    settingsRow.append(settingsButton, settingsHint)
-    status.append(head, settingsRow, detail)
+    status.append(head, detail)
     root.replaceChildren(status)
     statusRefs = { head, chevron, main: lead, badge, sub, detail }
     heightObserver?.disconnect()
     heightObserver = new ResizeObserver(() => syncStatusHeight())
     heightObserver.observe(status)
-}
-
-/** Ask the sidebar tab to show Settings (shared extension storage), then bring it on screen. */
-async function openSettingsTab(): Promise<void> {
-    try {
-        await host.storage.set(OPEN_TAB_KEY, "settings")
-        await host.openSurface(`plugin:${PANEL_ID}`)
-    } catch (error) {
-        void host
-            .toast({
-                kind: "error",
-                message: `Could not open the Blackhole tab${error instanceof Error ? `: ${error.message}` : ""}`,
-            })
-            .catch(() => {})
-    }
-}
-
-async function consumeOpenTab(): Promise<void> {
-    if (surface === "status" || !pageView) return
-    const wanted = await host.storage.get(OPEN_TAB_KEY)
-    if (wanted === "settings" || wanted === "memory" || wanted === "activity") {
-        await host.storage.delete(OPEN_TAB_KEY)
-        pageView.selectTab(wanted)
-    }
 }
 
 function mountPage(): void {
@@ -338,7 +290,6 @@ async function refreshStats(): Promise<void> {
             loadRecentLimit(),
             loadCompactMode(),
         ])
-        void consumeOpenTab().catch(() => {})
         if (seq !== fetchSeq) return
         if (pref.status === "fulfilled" && pref.value !== recentLimit) applyRecentLimit(pref.value)
         if (epoch === prefEpoch && compactPref.status === "fulfilled" && compactPref.value !== compactMode) applyCompactMode(compactPref.value)
@@ -461,7 +412,7 @@ function renderStatus(): void {
         statusRefs.sub.classList.add("bh-status-error")
     } else if (session) {
         statusRefs.main.textContent = `${session.observationCount} obs | ${session.reflectionCount} refl`
-        statusRefs.badge.hidden = false
+        statusRefs.badge.hidden = session.memory === null
         statusRefs.badge.textContent = memoryLabel(session)
         const bits: string[] = []
         bits.push(
@@ -470,6 +421,8 @@ function renderStatus(): void {
                 : "nothing freed yet",
         )
         if (session.injected) bits.push("injected")
+        const autoBrief = autoCompactionBrief(session.autoCompaction)
+        if (autoBrief) bits.push(autoBrief)
         const failure = session.lastCompactionFailure
         if (failure && failure.at >= (session.lastCompactionAt ?? 0)) bits.push(`compaction failed: ${failure.error}`)
         else if (session.lastCompactionAt) bits.push(`compacted ${formatAge(session.lastCompactionAt)}`)
@@ -503,6 +456,7 @@ function renderStatusDetail(container: HTMLElement, session: SessionReport | nul
             value: session.lastFreedTokens !== null ? `~${formatTokens(session.lastFreedTokens)}` : "unknown",
         },
     ]
+    stateRows.push(...autoCompactionRows(session.autoCompaction))
     for (const cursor of session.cursors) {
         stateRows.push({ label: `Cursor: ${cursor.stage}`, value: `seq ${cursor.seq} | ${cursor.state}` })
     }
@@ -589,9 +543,7 @@ function detailSection(title: string, content: HTMLElement): HTMLElement {
 }
 
 function memoryLabel(session: SessionReport): string {
-    if (session.memory === true) return "memory on"
-    if (session.memory === false) return "memory off"
-    return "memory default"
+    return session.memory ? "memory on (session override)" : "memory off (session override)"
 }
 
 function syncStatusHeight(): void {

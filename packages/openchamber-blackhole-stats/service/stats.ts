@@ -95,7 +95,25 @@ export interface Ledger {
     cursors: CursorInfo[]
 }
 
+/**
+ * Auto-compaction snapshot the plugin publishes in state.json (`autoCompaction`; absent in old plugin versions -> null).
+ * The plugin computes everything (same helpers as `/blackhole-memory status`); the panel only formats it.
+ */
+export interface AutoCompaction {
+    /** Epoch ms the plugin took the snapshot (the context numbers are as of this time). */
+    at: number
+    mode: "blackhole" | "native"
+    thresholdPct: number
+    /** Blackhole owns triggering (blackhole mode and no host auto-compaction conflict). */
+    owned: boolean
+    /** `dueAt` = absolute epoch ms the idle timer fires; null with `off` = the reason it will not fire. */
+    idle: { dueAt: number | null; off: string | null }
+    /** Measured usage at `at`; null = unknown (or not Blackhole's trigger). */
+    context: { measured: number; limit: number } | null
+}
+
 export interface SessionState {
+    autoCompaction: AutoCompaction | null
     memory: boolean | null
     lastCompactionAt: number | null
     lastFreedTokens: number | null
@@ -121,6 +139,7 @@ export interface SessionReport {
     lastFreedTokens: number | null
     injected: boolean
     idleCompactedAt: number | null
+    autoCompaction: AutoCompaction | null
     lastCompactionFailure: { at: number; error: string } | null
     observations: ObservationItem[]
     reflections: ReflectionItem[]
@@ -266,8 +285,28 @@ export function parseLedger(value: unknown): Ledger | null {
     }
 }
 
+/** Untrusted `autoCompaction` snapshot: anything malformed yields null (panel then shows "unknown"). */
+export function parseAutoCompaction(value: unknown): AutoCompaction | null {
+    if (!isRecord(value)) return null
+    const at = finiteNumber(value.at)
+    const thresholdPct = finiteNumber(value.thresholdPct)
+    if (at === null || thresholdPct === null || !isRecord(value.idle)) return null
+    const mode = value.mode === "blackhole" ? "blackhole" : value.mode === "native" ? "native" : null
+    if (!mode) return null
+    const dueAt = finiteNumber(value.idle.dueAt)
+    const off = cleanText(value.idle.off)?.slice(0, 120) ?? null
+    let context: AutoCompaction["context"] = null
+    if (isRecord(value.context)) {
+        const measured = finiteNumber(value.context.measured)
+        const limit = finiteNumber(value.context.limit)
+        if (measured !== null && limit !== null && limit > 0 && measured >= 0) context = { measured, limit }
+    }
+    return { at, mode, thresholdPct, owned: value.owned === true, idle: { dueAt, off: dueAt === null ? (off ?? "unknown") : null }, context }
+}
+
 export function parseState(value: unknown): SessionState {
     const state: SessionState = {
+        autoCompaction: null,
         memory: null,
         lastCompactionAt: null,
         lastFreedTokens: null,
@@ -282,6 +321,7 @@ export function parseState(value: unknown): SessionState {
     state.lastFreedTokens = finiteNumber(value.lastFreedTokens)
     state.injected = typeof value.injectedHash === "string" && value.injectedHash.length > 0
     state.idleCompactedAt = finiteNumber(value.idleCompactedAt)
+    state.autoCompaction = parseAutoCompaction(value.autoCompaction)
     state.lastRuns = parseLastRuns(value.lastRuns)
     const failure = value.lastCompactionFailure
     if (isRecord(failure)) {

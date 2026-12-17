@@ -1,0 +1,8 @@
+{
+  "name": "opencode-blackhole-recall",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "main": "index.ts",
+  "scripts": { "test": "node --test test/" }
+}
