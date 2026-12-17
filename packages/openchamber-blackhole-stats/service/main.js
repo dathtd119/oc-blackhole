@@ -126,6 +126,7 @@ var FIELDS = [
   int("reflectorInputMaxTokens", "timing", "Reflector input max", "Max input tokens per reflector call.", 80000, "tokens"),
   int("dropperInputMaxTokens", "timing", "Dropper input max", "Max input tokens per dropper call.", 80000, "tokens"),
   int("cooldownHours", "timing", "Model cooldown", "How long a failing model is skipped.", 1, "hours"),
+  int("cooldownMinutesTransient", "timing", "Transient cooldown", "How long a model with a transient failure is skipped.", 5, "min"),
   int("retryGateMs", "timing", "Retry gate", "Minimum gap between retries of a stage.", 30000, "ms"),
   {
     ...int("idleCompactMinutes", "timing", "Idle compact", "Idle minutes before compaction is prepared (max 35791). Keep it below OpenCode's experimental.location_idle_timeout (default 60 min): that unloads plugins and can cancel a running compaction.", 55, "min"),
