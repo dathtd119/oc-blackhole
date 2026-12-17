@@ -496,3 +496,40 @@ describe("subagent roster", () => {
     expect(roster(summary)).not.toContain("ses_p3");
   });
 });
+
+describe("question answers", () => {
+  const answered = (q: string, a: string) =>
+    `User has answered your questions: "${q}"="${a}". You can now continue with the user's answers in mind.`;
+  const ask = (q: string, out: string, error = false) => tool("question", { questions: [{ question: q, header: "h", options: [] }] }, out, error);
+
+  test("answered questions become `User decided:` lines under Decisions", () => {
+    const s = build([user("start the work please"), ...ask("Which DB?", answered("Which DB?", "SQLite")), asst("ok")]).summary;
+    const dec = s.slice(s.indexOf("## Decisions"), s.indexOf("## Work State"));
+    expect(dec).toContain("- User decided: Which DB? -> SQLite");
+    expect(s).not.toContain("[question]");
+  });
+
+  test("cancelled, errored and empty answers are skipped; only the newest 8 are kept", () => {
+    const msgs: any[] = [user("start the work please")];
+    msgs.push(...ask("Cancelled?", "Interaction cancelled because the location shut down", true));
+    msgs.push(...ask("Empty?", answered("Empty?", "")));
+    msgs.push(...ask("No answer?", "The user dismissed the question"));
+    for (let i = 0; i < 10; i++) msgs.push(...ask(`Q${i}?`, answered(`Q${i}?`, `A${i}`)));
+    const s = build(msgs).summary;
+    expect(s).not.toContain("Cancelled?");
+    expect(s).not.toContain("Empty?");
+    expect(s).not.toContain("No answer?");
+    const lines = s.split("\n").filter((l) => l.startsWith("- User decided:"));
+    expect(lines.length).toBeLessThanOrEqual(8);
+    expect(s).toContain("Q9? -> A9");
+    expect(s).not.toContain("Q0? -> A0");
+  });
+
+  test("decisions survive carry-forward and respect the shrink ladder", () => {
+    const first = build([user("start the work please"), ...ask("Which DB?", answered("Which DB?", "SQLite"))]).summary;
+    const second = buildDeterministicSummary([checkpoint(first), user("continue")] as any, {}).summary;
+    expect(second).toContain("User decided: Which DB? -> SQLite");
+    const tiny = build([user("start the work please"), ...ask("Which DB?", answered("Which DB?", "SQLite")), ...Array.from({ length: 30 }, (_, i) => asst(`message ${i} ` + "w ".repeat(200)))], 500);
+    expect(tiny.summary.length).toBeLessThanOrEqual(500 * 4 + 50);
+  });
+});

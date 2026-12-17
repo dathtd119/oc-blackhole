@@ -7,6 +7,8 @@
 
 export class SessionMutex {
   private readonly active = new Set<string>();
+  /** Sessions whose trigger was skipped while busy; re-evaluated once when the run finishes. */
+  private readonly recheck = new Set<string>();
 
   /** Acquire the pipeline slot for a session; false when already running. */
   tryAcquire(sessionId: string): boolean {
@@ -18,6 +20,16 @@ export class SessionMutex {
   /** Release the pipeline slot; must be called in the run's `finally`. */
   release(sessionId: string): void {
     this.active.delete(sessionId);
+  }
+
+  /** Remember that a trigger arrived while the session was busy. */
+  markRecheck(sessionId: string): void {
+    this.recheck.add(sessionId);
+  }
+
+  /** Clear and return the recheck flag (true when a trigger was skipped meanwhile). */
+  takeRecheck(sessionId: string): boolean {
+    return this.recheck.delete(sessionId);
   }
 
   isActive(sessionId: string): boolean {

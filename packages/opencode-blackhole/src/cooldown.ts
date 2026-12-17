@@ -90,7 +90,10 @@ export function getCooldown(
   return entry;
 }
 
-/** Record a cooldown that expires `cooldownHours` from now. */
+/**
+ * Record a cooldown that expires `cooldownHours` from now. It only ever extends: an active, longer
+ * cooldown is never shortened by a later (e.g. transient, 5 min) one.
+ */
 export function recordCooldown(
   stage: MemoryStage,
   provider: string,
@@ -99,9 +102,12 @@ export function recordCooldown(
   reason: string,
 ): void {
   if (cooldownHours <= 0) return;
-  const until = new Date(Date.now() + cooldownHours * 3_600_000).toISOString();
+  const untilMs = Date.now() + cooldownHours * 3_600_000;
   const map = readMap();
-  map[cooldownKey(stage, provider, model)] = { until, reason, stage };
+  const key = cooldownKey(stage, provider, model);
+  const existing = map[key] ? new Date(map[key]!.until).getTime() : NaN;
+  if (Number.isFinite(existing) && existing >= untilMs) return;
+  map[key] = { until: new Date(untilMs).toISOString(), reason, stage };
   writeMap(map);
 }
 

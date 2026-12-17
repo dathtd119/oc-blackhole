@@ -120,13 +120,41 @@ describe("history", () => {
     expect(tokensSince(db as any, "h1", b)).toBe(0);
     expect(listMessages(db as any, "h1", a)).toHaveLength(1);
   });
-  test("window cap keeps the newest lines", () => {
+  test("window cap keeps the OLDEST contiguous prefix and the cursor stops at what was sent", () => {
     const db = makeDb();
-    for (let i = 0; i < 20; i++) addUser(db, "h2", `message number ${i} ` + "x".repeat(200));
+    const seqs: number[] = [];
+    for (let i = 0; i < 20; i++) seqs.push(addUser(db, "h2", `message number ${i} ` + "x".repeat(200)));
     const w = serializeAfter(db as any, "h2", undefined, 300);
     expect(w.lines.length).toBeLessThan(20);
-    expect(w.text).toContain("message number 19");
-    expect(w.text).not.toContain("message number 0 ");
+    expect(w.text).toContain("message number 0 ");
+    expect(w.text).not.toContain("message number 19");
+    expect(w.coversUpToSeq).toBe(w.seqs[w.seqs.length - 1]!);
+    expect(w.coversUpToSeq).toBeLessThan(seqs[19]!);
+    expect(w.remainingTokens).toBeGreaterThan(0);
+    // the next window starts right after the cursor: no gap
+    const next = serializeAfter(db as any, "h2", w.coversUpToSeq, 300);
+    expect(next.seqs[0]).toBe(seqs[seqs.indexOf(w.coversUpToSeq) + 1]!);
+  });
+  test("observer input hygiene: injected memory, harness messages and our own summaries are excluded; background results are stubbed", () => {
+    const db = makeDb();
+    const real = addUser(db, "h3", "please use sqlite");
+    addUser(db, "h3", '<context key="blackhole-memory">\nObservational memory of this session</context>');
+    addUser(db, "h3", "<system-reminder>do not mention</system-reminder>");
+    addUser(db, "h3", "<system-update>new rules</system-update>");
+    addUser(db, "h3", `<background-result kind="subagent" state="completed">${"body ".repeat(300)}</background-result>`);
+    const seq = ++seqCounter;
+    db.run("insert into session_message values (?,?,?,?,?,?,?)", [`m${seq}`, "h3", "compaction", seq, 1_700_000_000_000 + seq, 0, JSON.stringify({ status: "completed", summary: "## Decisions\n- reflection text\nSummarized by Blackhole (deterministic, no model call): 3 messages" })]);
+    const w = serializeAfter(db as any, "h3", undefined, 10_000);
+    expect(w.text).toContain(`[user #${real}`);
+    expect(w.text).not.toContain("blackhole-memory");
+    expect(w.text).not.toContain("system-reminder");
+    expect(w.text).not.toContain("system-update");
+    expect(w.text).not.toContain("reflection text");
+    const bg = w.lines.find((l) => l.line.includes("background result"))!;
+    expect(bg.line.length).toBeLessThan(300);
+    expect(w.lines).toHaveLength(2);
+    // token counting uses the same filter
+    expect(tokensSince(db as any, "h3", 0)).toBe(w.lines.reduce((n, l) => n + l.tokens, 0));
   });
 });
 
@@ -192,14 +220,157 @@ describe("workers", () => {
     expect(seen).toEqual(["secondary"]);
   });
 
-  test("non-retryable failure (e.g. missing key) skips without cooldown; all failing -> exhausted error", async () => {
+  test("non-cooling failure (content refusal) skips without cooldown; all failing -> exhausted error", async () => {
     const db = makeDb();
     addUser(db, "w4", "x ".repeat(200));
     const gen = async () => {
-      throw new Error("401 invalid api key");
+      throw new Error("response blocked by content filter");
     };
     await expect(W.runObserver(env(db, "w4", gen), new SessionLedger("w4"))).rejects.toThrow(/all model candidates failed/);
     expect(getCooldown("observer", "p", "primary")).toBeUndefined();
+  });
+
+  test("classifyError: transient / quota+auth / skip; status codes are word-anchored", () => {
+    const c = W.classifyError;
+    for (const m of ["503 service unavailable", "generate timed out after 120000ms", "fetch failed", "overloaded_error", "HTTP 502", "connection refused"]) expect(c(new Error(m))).toBe("transient");
+    for (const m of ["429 rate limit", "quota exceeded", "401 invalid api key", "403 forbidden", "insufficient credit balance"]) expect(c(new Error(m))).toBe("quota");
+    for (const m of ["blocked by content filter", "request too large", "context length exceeded", "413 payload too large", "prompt is too long: 250000 tokens > 200000", "TypeError: x is undefined"]) expect(c(new Error(m))).toBe("skip");
+    expect(c(new Error("limit is 1500 tokens"))).toBe("skip");
+    expect(c(new Error("id 15030 failed"))).toBe("skip");
+    expect(c(new Error("This request would exceed your organization's rate limit of 30000 input tokens per minute"))).toBe("quota");
+    expect(c(new Error("429 Request rate limit exceeded"))).toBe("quota");
+    expect(c(new Error("fetch failed after 401ms"))).toBe("transient");
+    expect(c(new Error("1500 tokens"))).toBe("skip");
+  });
+
+  test("cooldown length per class; skip class leaves no cooldown; auth uses cooldownHours", async () => {
+    const run = async (sid: string, message: string, over: Record<string, unknown> = {}) => {
+      rmSync(join(HOME, "cooldowns.json"), { force: true });
+      const db = makeDb();
+      addUser(db, sid, "x ".repeat(200));
+      await W.runObserver(env(db, sid, async () => { throw new Error(message); }, over), new SessionLedger(sid)).catch(() => {});
+      const cd = getCooldown("observer", "p", "primary");
+      return cd ? new Date(cd.until).getTime() - Date.now() : undefined;
+    };
+    const transient = await run("cc1", "503 service unavailable");
+    expect(transient).toBeGreaterThan(4 * 60_000);
+    expect(transient).toBeLessThanOrEqual(5 * 60_000);
+    expect(await run("cc2", "503 service unavailable", { cooldownMinutesTransient: 10 })).toBeGreaterThan(9 * 60_000);
+    expect(await run("cc3", "generate timed out after 120000ms")).toBeLessThanOrEqual(5 * 60_000);
+    expect(await run("cc4", "401 invalid api key")).toBeGreaterThan(3_500_000);
+    expect(await run("cc5", "429 rate limit")).toBeGreaterThan(3_500_000);
+    expect(await run("cc6", "response blocked by content filter")).toBeUndefined();
+    expect(await run("cc7", "request too large for this model")).toBeUndefined();
+    expect(await run("cc8", "TypeError: boom")).toBeUndefined();
+    expect(await run("cc9", "limit 1500 tokens")).toBeUndefined();
+  });
+
+  test("recordCooldown only extends: a short cooldown never shortens a longer active one", () => {
+    recordCooldown("observer", "p", "x", 1, "quota");
+    const long = getCooldown("observer", "p", "x")!;
+    recordCooldown("observer", "p", "x", 5 / 60, "transient");
+    expect(getCooldown("observer", "p", "x")).toEqual(long);
+    recordCooldown("observer", "p", "x", 2, "quota again");
+    expect(new Date(getCooldown("observer", "p", "x")!.until).getTime()).toBeGreaterThan(new Date(long.until).getTime());
+  });
+
+  test("config: cooldownMinutesTransient defaults to 5 and resolves env > file > options", () => {
+    expect(readConfig({}, {}).cooldownMinutesTransient).toBe(5);
+    expect(resolveConfig({ cooldownMinutesTransient: 7 }, {}, {}).config.cooldownMinutesTransient).toBe(7);
+    expect(resolveConfig({ cooldownMinutesTransient: 7 }, {}, { cooldownMinutesTransient: 9 }).config.cooldownMinutesTransient).toBe(9);
+    const r = resolveConfig({ cooldownMinutesTransient: 7 }, { BLACKHOLE_COOLDOWN_MINUTES_TRANSIENT: "2" }, { cooldownMinutesTransient: 9 });
+    expect(r.config.cooldownMinutesTransient).toBe(2);
+    expect(r.effective.cooldownMinutesTransient).toBe(2);
+    expect(r.envOverrides.cooldownMinutesTransient).toBe("BLACKHOLE_COOLDOWN_MINUTES_TRANSIENT");
+  });
+
+  test("backlog: observer sends the oldest chunk first, drains up to 3 iterations, cursor advances only to what was sent", async () => {
+    const db = makeDb();
+    const seqs: number[] = [];
+    for (let i = 0; i < 40; i++) seqs.push(addUser(db, "bk1", `msg ${i} ` + "y".repeat(180)));
+    const prompts: string[] = [];
+    const gen = async (_c: any, p: string) => (prompts.push(p), OBS([...p.matchAll(/\[user #(\d+)/g)].map((m) => +m[1]!).slice(0, 1)));
+    const l = new SessionLedger("bk1");
+    const r = await W.runObserver(env(db, "bk1", gen, { observerChunkMaxTokens: 300, observeAfterTokens: 50 }), l);
+    expect(r.advanced).toBe(true);
+    expect(prompts).toHaveLength(W.MAX_OBSERVER_ITERATIONS);
+    expect(prompts[0]).toContain("msg 0 ");
+    expect(prompts[0]).not.toContain("msg 39 ");
+    const cursor = l.cursors.observer!.seq;
+    expect(cursor).toBeLessThan(seqs[39]!);
+    expect(cursor).toBeGreaterThan(seqs[0]!);
+    // the older backlog is not skipped: the next run continues right after the cursor
+    prompts.length = 0;
+    await W.runObserver(env(db, "bk1", gen, { observerChunkMaxTokens: 300, observeAfterTokens: 50 }), l);
+    const firstSeen = +/\[user #(\d+)/.exec(prompts[0]!)![1]!;
+    expect(firstSeen).toBe(seqs[seqs.indexOf(cursor) + 1]!);
+  });
+
+  test("valid empty observation list advances the cursor; invalid output does not", async () => {
+    const db = makeDb();
+    addUser(db, "bk2", "x ".repeat(200));
+    const l = new SessionLedger("bk2");
+    const bad = await W.runObserver(env(db, "bk2", async () => "<blackhole-observations>not json</blackhole-observations>"), l);
+    expect(bad.advanced).toBe(false);
+    expect(l.cursors.observer).toBeUndefined();
+    const empty = await W.runObserver(env(db, "bk2", async () => "<blackhole-observations>[]</blackhole-observations>"), l);
+    expect(empty).toEqual({ advanced: true, count: 0 });
+    expect(l.cursors.observer!.seq).toBe(seqCounter);
+    expect(W.parseObservationsResult("<blackhole-observations>[]</blackhole-observations>", new Set()).valid).toBe(true);
+    expect(W.parseObservationsResult("<blackhole-observations>[{\"bad\":1}]</blackhole-observations>", new Set()).valid).toBe(false);
+    expect(W.parseObservationsResult("nothing", new Set()).valid).toBe(false);
+  });
+
+  test("lost trigger: a turn end skipped while the pipeline is busy is re-evaluated once when the run finishes", async () => {
+    const db = makeDb();
+    addUser(db, "rc1", "x ".repeat(300));
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { h } = host(db, {
+      generate: async (_c: any, p: string) => {
+        if (p.includes("New conversation chunk")) calls++;
+        if (calls === 1) await gate;
+        return OBS([...p.matchAll(/\[user #(\d+)/g)].map((m) => +m[1]!));
+      },
+    });
+    const m = new BlackholeManager(cfg({ retryGateMs: 0 }), h as any);
+    const first = m.runOnce("rc1");
+    await new Promise((r) => setTimeout(r, 20));
+    addUser(db, "rc1", "z ".repeat(300)); // arrives while the first run is in flight
+    m.onTurnEnd("rc1"); // skipped: busy
+    expect(calls).toBe(1);
+    release();
+    await first;
+    await new Promise((r) => setTimeout(r, 80));
+    expect(calls).toBeGreaterThanOrEqual(2); // re-evaluated after the run: new tokens fired the gate
+    // no flag left behind: with nothing pending the finish does not start extra runs
+    const after = calls;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toBe(after);
+  });
+
+  test("lost trigger: recheck never forces a run when the gate is not due", async () => {
+    const db = makeDb();
+    addUser(db, "rc2", "x ".repeat(300));
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { h } = host(db, {
+      generate: async (_c: any, p: string) => {
+        if (p.includes("New conversation chunk")) calls++;
+        await gate;
+        return OBS([...p.matchAll(/\[user #(\d+)/g)].map((m) => +m[1]!));
+      },
+    });
+    const m = new BlackholeManager(cfg(), h as any);
+    const first = m.runOnce("rc2");
+    await new Promise((r) => setTimeout(r, 20));
+    m.onTurnEnd("rc2"); // skipped: busy
+    release();
+    await first;
+    await new Promise((r) => setTimeout(r, 80));
+    expect(calls).toBe(1); // nothing new after the cursor -> gate not due -> no run
   });
 
   test("session model last resort is never cooled", async () => {
@@ -345,7 +516,7 @@ describe("manager", () => {
     const db = makeDb();
     let now = 1_000_000;
     let calls = 0;
-    const { h, logs } = host(db, { generate: async () => (calls++, Promise.reject(new Error("401 bad key"))) });
+    const { h, logs } = host(db, { generate: async () => (calls++, Promise.reject(new Error("local failure: bad state"))) });
     const m = new BlackholeManager(cfg(), h as any, () => now);
     addUser(db, "m4", "x ".repeat(300));
     await m.runOnce("m4");

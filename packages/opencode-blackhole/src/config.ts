@@ -24,6 +24,8 @@ export interface BlackholeConfig {
   dropperInputMaxTokens: number;
   /** Hours a failing model stays on cooldown. */
   cooldownHours: number;
+  /** Minutes a model stays on cooldown after a transient failure (network/overload/5xx/timeout). */
+  cooldownMinutesTransient: number;
   /** ms to wait after a failed pipeline run before the next attempt. */
   retryGateMs: number;
   /** Injection budget = ratio x tokens freed by the last compaction. */
@@ -132,6 +134,7 @@ export const SCALAR_SPECS: Spec[] = [
   { key: "reflectorInputMaxTokens", env: "BLACKHOLE_REFLECTOR_INPUT_MAX_TOKENS", parse: numParse(), def: 80000 },
   { key: "dropperInputMaxTokens", env: "BLACKHOLE_DROPPER_INPUT_MAX_TOKENS", parse: numParse(), def: 80000 },
   { key: "cooldownHours", env: "BLACKHOLE_COOLDOWN_HOURS", parse: numParse(), def: 1 },
+  { key: "cooldownMinutesTransient", env: "BLACKHOLE_COOLDOWN_MINUTES_TRANSIENT", parse: numParse(), def: 5 },
   { key: "retryGateMs", env: "BLACKHOLE_RETRY_GATE_MS", parse: numParse(), def: 30_000 },
   { key: "injectionBudgetRatio", env: "BLACKHOLE_INJECTION_RATIO", parse: numParse(), def: 0.5 },
   { key: "injectionFallbackTokens", env: "BLACKHOLE_INJECTION_FALLBACK_TOKENS", parse: numParse(), def: 6000 },

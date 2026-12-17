@@ -11,12 +11,40 @@ import { DROPPER_SYSTEM, OBSERVER_SYSTEM, REFLECTOR_SYSTEM } from "./prompts.ts"
 import { detectSignals } from "./signals.ts";
 import type { MemoryStage, ModelCandidate, Priority, RunRecord } from "./types.ts";
 
-export const RETRYABLE_ERROR_RE =
-  /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|ended without|http2 request did not get a response|timed? out|timeout|terminated|retry delay/i;
+/** What a failed model call means for the candidate: transient cooldown, long (quota/auth) cooldown, or just skip it for this stage. */
+export type ErrorClass = "transient" | "quota" | "skip";
 
-export function isRetryableError(error: unknown): boolean {
+/** Explicit rate-limit wording; checked before SKIP so "request would exceed your rate limit" is quota, not skip. */
+const RATE_LIMIT_RE = /rate.?limit|too many requests|\b429\b|quota/i;
+/** Request-specific rejections: another model may accept the same input, so no cooldown. */
+const SKIP_ERROR_RE =
+  /content.?(?:filter|policy|management)|\brefusal\b|\brefused to\b|safety (?:system|filter|policy)|\b413\b|request.?too.?(?:large|big)|payload too large|(?:prompt|input|context|request)\b.{0,40}\b(?:too (?:long|large|big)|exceeds?|exceeded)|context.?(?:length|window)|maximum context|too many tokens|token limit/i;
+/** Rate limit, quota, billing and auth failures: the model stays unusable for a while (cooldownHours). */
+const QUOTA_ERROR_RE =
+  /rate.?limit|too many requests|\b429\b|quota|insufficient.?(?:credit|fund|balance)|credit balance|billing|\b40[123](?![a-z0-9])|unauthori[sz]ed|forbidden|authenticat|invalid.?api.?key|api.?key|permission denied|retry delay/i;
+/** Network / overload / 5xx / timeouts (including our own generateTimeoutMs): short cooldown. */
+const TRANSIENT_ERROR_RE =
+  /overloaded|provider.?returned.?error|\b(?:500|502|503|504|529)\b|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|ended without|http2 request did not get a response|timed? out|timeout|terminated|econnreset|etimedout/i;
+
+export function classifyError(error: unknown): ErrorClass {
   const message = error instanceof Error ? error.message : String(error || "");
-  return RETRYABLE_ERROR_RE.test(message);
+  if (RATE_LIMIT_RE.test(message)) return "quota";
+  if (SKIP_ERROR_RE.test(message)) return "skip";
+  if (QUOTA_ERROR_RE.test(message)) return "quota";
+  if (TRANSIENT_ERROR_RE.test(message)) return "transient";
+  return "skip";
+}
+
+/** Cooldown length in hours for a failure class (0 = none: skip the model for this stage only). */
+export function cooldownHoursFor(config: Pick<BlackholeConfig, "cooldownHours" | "cooldownMinutesTransient">, cls: ErrorClass): number {
+  return cls === "quota" ? config.cooldownHours : cls === "transient" ? config.cooldownMinutesTransient / 60 : 0;
+}
+
+/** Cool a failed non-session candidate according to the error class; never shortens an active longer cooldown. */
+function coolDown(config: BlackholeConfig, stage: MemoryStage, candidate: ModelCandidate, error: unknown): void {
+  if (candidate.isSessionModel) return;
+  const hours = cooldownHoursFor(config, classifyError(error));
+  if (hours > 0) recordCooldown(stage, candidate.provider, candidate.model, hours, error instanceof Error ? error.message : String(error));
 }
 
 export class WorkerAbortedError extends Error {
@@ -134,7 +162,7 @@ export interface FallbackOpts {
   timeoutMs?: number;
 }
 
-/** Run one worker call through the chain: cooled-down models skipped, retryable failures cooled for cooldownHours. */
+/** Run one worker call through the chain: cooled-down models skipped, transient failures cooled for cooldownMinutesTransient, rate-limit/quota/auth for cooldownHours, refusals/too-large/local errors only skipped. */
 export async function runWithFallback(
   env: WorkerEnv,
   stage: MemoryStage,
@@ -156,9 +184,7 @@ export async function runWithFallback(
       if (env.signal.aborted) throw new WorkerAbortedError();
       const reason = error instanceof Error ? error.message : String(error);
       errors.push(`${candidate.provider}/${candidate.model}: ${reason.slice(0, 160)}`);
-      if (!candidate.isSessionModel && isRetryableError(error)) {
-        recordCooldown(stage, candidate.provider, candidate.model, env.config.cooldownHours, reason);
-      }
+      coolDown(env.config, stage, candidate, error);
     }
   }
   throw new WorkerExhaustedError(`${stage}: all model candidates failed or in cooldown (${errors.join(" | ") || "none tried"})`);
@@ -166,6 +192,8 @@ export async function runWithFallback(
 
 // ---------------------------------------------------------------- observer
 
+/** Hard cap of observer calls per run when draining a backlog larger than one chunk. */
+export const MAX_OBSERVER_ITERATIONS = 3;
 const PRIOR_PREAMBLE_FRACTION = 0.3;
 const MAX_TEXT = 2000;
 const USER_REMOVED_MAX = 20;
@@ -205,16 +233,20 @@ export function buildObserverInput(ledger: SessionLedger, chunk: { text: string 
   return parts.join("\n\n");
 }
 
-export function parseObservations(output: string, allowedSeqs: Set<number>): ParsedObservation[] {
+/**
+ * Strict parse of observer output. `valid` is false when the protocol block is missing, the JSON is broken, or a
+ * non-empty array yielded no usable item (the cursor must not move). A well-formed `[]` is valid and empty.
+ */
+export function parseObservationsResult(output: string, allowedSeqs: Set<number>): { valid: boolean; items: ParsedObservation[] } {
   const match = /<blackhole-observations>([\s\S]*?)<\/blackhole-observations>/.exec(output);
-  if (!match) return [];
+  if (!match) return { valid: false, items: [] };
   let items: unknown;
   try {
     items = JSON.parse(match[1]!.trim());
   } catch {
-    return [];
+    return { valid: false, items: [] };
   }
-  if (!Array.isArray(items)) return [];
+  if (!Array.isArray(items)) return { valid: false, items: [] };
   const seen = new Set<string>();
   const parsed: ParsedObservation[] = [];
   for (const item of items) {
@@ -231,7 +263,11 @@ export function parseObservations(output: string, allowedSeqs: Set<number>): Par
     seen.add(key);
     parsed.push({ priority: v.priority, text, sourceSeqs: valid });
   }
-  return parsed;
+  return { valid: items.length === 0 || parsed.length > 0, items: parsed };
+}
+
+export function parseObservations(output: string, allowedSeqs: Set<number>): ParsedObservation[] {
+  return parseObservationsResult(output, allowedSeqs).items;
 }
 
 export interface StageResult {
@@ -349,7 +385,7 @@ async function decisionTriage(env: WorkerEnv, text: string): Promise<TriageResul
       return { fire: p >= env.config.smartTriageDecisionThreshold, engine: `decision:${modelId(candidate)}`, probability: p };
     } catch (error) {
       if (env.signal.aborted) throw new WorkerAbortedError();
-      if (isRetryableError(error)) recordCooldown("observer", candidate.provider, candidate.model, env.config.cooldownHours, error instanceof Error ? error.message : String(error));
+      coolDown(env.config, "observer", candidate, error);
     }
   }
   return undefined;
@@ -394,29 +430,43 @@ export async function runObserver(env: WorkerEnv, ledger: SessionLedger, minToke
     reason = "triage";
     extra = { engine: t.engine, probability: t.probability };
   }
-  const window = serializeAfter(env.db, env.sessionID, start, env.config.observerChunkMaxTokens);
-  if (window.seqs.length === 0) return { advanced: false, count: 0 };
-  const input = buildObserverInput(ledger, window, env.config.observerChunkMaxTokens);
-  let res: { text: string; candidate: ModelCandidate };
-  try {
-    res = await runWithFallback(env, "observer", OBSERVER_SYSTEM, input, { strong: strongWanted(env.config, estimateTextTokens(input)) });
-  } catch (error) {
-    if (!(error instanceof WorkerAbortedError)) rec(env, "observer", reason, "", false, extra);
-    throw error;
+  const need = minTokens ?? env.config.observeAfterTokens;
+  let advanced = false;
+  let count = 0;
+  let cursor = start;
+  for (let iteration = 0; iteration < MAX_OBSERVER_ITERATIONS; iteration++) {
+    const window = serializeAfter(env.db, env.sessionID, cursor, env.config.observerChunkMaxTokens);
+    if (window.seqs.length === 0) break;
+    const input = buildObserverInput(ledger, window, env.config.observerChunkMaxTokens);
+    let res: { text: string; candidate: ModelCandidate };
+    try {
+      res = await runWithFallback(env, "observer", OBSERVER_SYSTEM, input, { strong: strongWanted(env.config, estimateTextTokens(input)) });
+    } catch (error) {
+      if (!(error instanceof WorkerAbortedError)) rec(env, "observer", reason, "", false, extra);
+      if (advanced && !(error instanceof WorkerAbortedError)) break; // earlier chunks are recorded; retry the rest later
+      throw error;
+    }
+    if (env.signal.aborted) throw new WorkerAbortedError();
+    const result = parseObservationsResult(res.text, new Set(window.seqs));
+    if (!result.valid) {
+      rec(env, "observer", reason, modelId(res.candidate), false, extra);
+      break;
+    }
+    if (result.items.length > 0) {
+      const added = ledger.addObservations(
+        result.items.map((p) => ({ priority: p.priority, text: p.text, sourceSeqs: p.sourceSeqs, recordedAtSeq: window.coversUpToSeq })),
+      );
+      count += added.length;
+    }
+    // valid output (even an empty list) means the chunk was looked at: the cursor moves to what was actually sent
+    ledger.cursors.observer = { seq: window.coversUpToSeq, state: "recorded" };
+    ledger.commit();
+    cursor = window.coversUpToSeq;
+    advanced = true;
+    rec(env, "observer", reason, modelId(res.candidate), true, extra);
+    if (window.remainingTokens < need) break;
   }
-  if (env.signal.aborted) throw new WorkerAbortedError();
-  const parsed = parseObservations(res.text, new Set(window.seqs));
-  if (parsed.length === 0) {
-    rec(env, "observer", reason, modelId(res.candidate), false, extra);
-    return { advanced: false, count: 0 };
-  }
-  const added = ledger.addObservations(
-    parsed.map((p) => ({ priority: p.priority, text: p.text, sourceSeqs: p.sourceSeqs, recordedAtSeq: window.coversUpToSeq })),
-  );
-  ledger.cursors.observer = { seq: window.coversUpToSeq, state: "recorded" };
-  ledger.commit();
-  rec(env, "observer", reason, modelId(res.candidate), true, extra);
-  return { advanced: true, count: added.length };
+  return { advanced, count };
 }
 
 // --------------------------------------------------------------- reflector

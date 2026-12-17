@@ -9,6 +9,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { estimateTextTokens } from "./ledger.ts";
+import { HARNESS_USER_RE, SYNTHETIC_USER_RE } from "./summarize.ts";
 
 /** Minimal read-only DB surface (bun:sqlite Database satisfies it; tests fake it). */
 export interface HistoryDb {
@@ -120,6 +121,13 @@ function formatClock(time: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Our own injected memory blocks (`<context key="blackhole-memory">` and its "context ... changed" notice). */
+const INJECTED_MEMORY_RE = /^<context key="blackhole-memory"|^The context under "blackhole-memory" changed/i;
+const BACKGROUND_RESULT_RE = /^<background-result\b/i;
+/** Marker of our deterministic checkpoint/compaction summary (its Decisions embed the reflections). */
+const OWN_SUMMARY_MARKER = "Summarized by Blackhole (deterministic";
+const BACKGROUND_STUB_CHARS = 200;
+
 export interface Line {
   seq: number;
   line: string;
@@ -136,9 +144,14 @@ export function renderMessages(messages: RawMessage[]): Line[] {
     out.push({ seq, line, tokens: estimateTextTokens(line) });
   };
   for (const m of messages) {
-    if (m.type === "user") push(m.seq, "user", m.timeCreated, String(m.data.text ?? ""));
-    else if (m.type === "compaction") {
-      if (m.data.status === "completed") push(m.seq, "checkpoint summary", m.timeCreated, String(m.data.summary ?? ""), 800);
+    if (m.type === "user") {
+      const text = String(m.data.text ?? "").trim();
+      if (BACKGROUND_RESULT_RE.test(text)) push(m.seq, "background result", m.timeCreated, text, BACKGROUND_STUB_CHARS);
+      else if (INJECTED_MEMORY_RE.test(text) || SYNTHETIC_USER_RE.test(text) || HARNESS_USER_RE.test(text)) continue;
+      else push(m.seq, "user", m.timeCreated, text);
+    } else if (m.type === "compaction") {
+      const summary = String(m.data.summary ?? "");
+      if (m.data.status === "completed" && !summary.includes(OWN_SUMMARY_MARKER)) push(m.seq, "checkpoint summary", m.timeCreated, summary, 800);
     } else if (m.type === "assistant") {
       const parts = m.parts.length > 0 ? m.parts : Array.isArray(m.data.content) ? m.data.content : [];
       for (const p of parts) {
@@ -166,12 +179,18 @@ export function tokensSince(db: HistoryDb, sessionID: string, cursorSeq: number 
 export interface SerializedWindow {
   text: string;
   seqs: number[];
-  /** Newest seq in the serialized range (cursor advance point). */
+  /** Newest seq actually serialized (cursor advance point). */
   coversUpToSeq: number;
   lines: Line[];
+  /** Tokens of the rendered lines left after `coversUpToSeq` (backlog the next iteration drains). */
+  remainingTokens: number;
 }
 
-/** Window after a cursor, capped at maxTokens keeping the NEWEST lines (DSH semantics). */
+/**
+ * Window after a cursor, capped at maxTokens keeping the OLDEST contiguous prefix (whole messages), so the cursor
+ * only moves past what was sent and a backlog is drained by further calls. A first message larger than the budget
+ * is cut to the lines that fit (at least one) and the rest of that message is dropped.
+ */
 export function serializeAfter(
   db: HistoryDb,
   sessionID: string,
@@ -179,22 +198,41 @@ export function serializeAfter(
   maxTokens: number,
 ): SerializedWindow {
   const lines = renderMessages(listMessages(db, sessionID, cursorSeq ?? 0));
-  if (lines.length === 0) return { text: "", seqs: [], coversUpToSeq: cursorSeq ?? 0, lines: [] };
+  if (lines.length === 0) return { text: "", seqs: [], coversUpToSeq: cursorSeq ?? 0, lines: [], remainingTokens: 0 };
   const budget = Math.max(1, maxTokens);
-  const kept: Line[] = [];
+  let end = 0; // exclusive index of the last kept line
   let total = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    if (kept.length > 0 && total + line.tokens > budget) break;
-    kept.unshift(line);
-    total += line.tokens;
-    if (total > budget) break; // a single oversized newest line still wins
+  for (let i = 0; i < lines.length; ) {
+    let j = i;
+    let groupTokens = 0;
+    while (j < lines.length && lines[j]!.seq === lines[i]!.seq) groupTokens += lines[j++]!.tokens;
+    if (total + groupTokens <= budget) {
+      total += groupTokens;
+      end = j;
+      i = j;
+      continue;
+    }
+    if (end === 0) {
+      // oversized first message: keep its leading lines that fit (at least one)
+      let k = i;
+      while (k < j && (k === i || total + lines[k]!.tokens <= budget)) total += lines[k++]!.tokens;
+      end = j; // the cursor moves past the whole message; its tail is dropped
+      const kept = lines.slice(0, k);
+      return finish(lines, kept, end);
+    }
+    break;
   }
-  const seqs = [...new Set(kept.map((l) => l.seq))];
+  return finish(lines, lines.slice(0, end), end);
+}
+
+function finish(all: Line[], kept: Line[], end: number): SerializedWindow {
+  let remainingTokens = 0;
+  for (let i = end; i < all.length; i++) remainingTokens += all[i]!.tokens;
   return {
     text: kept.map((l) => l.line).join("\n"),
-    seqs,
-    coversUpToSeq: kept[kept.length - 1]!.seq,
+    seqs: [...new Set(kept.map((l) => l.seq))],
+    coversUpToSeq: all[end - 1]!.seq,
     lines: kept,
+    remainingTokens,
   };
 }

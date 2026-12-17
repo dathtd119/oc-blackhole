@@ -116,7 +116,10 @@ export class BlackholeManager {
     if (this.disposed || !this.memoryEnabled(sessionID)) return undefined;
     const rt = this.runtime(sessionID);
     if (!opts.ignoreGate && this.retryGated(rt)) return undefined;
-    if (!this.shared.mutex.tryAcquire(this.mkey(sessionID))) return undefined;
+    if (!this.shared.mutex.tryAcquire(this.mkey(sessionID))) {
+      this.shared.mutex.markRecheck(this.mkey(sessionID));
+      return undefined;
+    }
     let firedWithoutAdvance = false;
     try {
       rt.ledger.reloadIfChanged();
@@ -149,13 +152,18 @@ export class BlackholeManager {
       return undefined;
     } finally {
       this.shared.mutex.release(this.mkey(sessionID));
+      // a trigger was skipped while this run held the slot: re-evaluate the gate once (never forces a run)
+      if (this.shared.mutex.takeRecheck(this.mkey(sessionID))) this.onTurnEnd(sessionID);
     }
   }
 
   /** Turn end (session.execution.succeeded / session.idle): cheap gate, detached run. */
   onTurnEnd(sessionID: string): void {
     if (this.disposed || !this.memoryEnabled(sessionID)) return;
-    if (this.shared.mutex.isActive(this.mkey(sessionID))) return;
+    if (this.shared.mutex.isActive(this.mkey(sessionID))) {
+      this.shared.mutex.markRecheck(this.mkey(sessionID));
+      return;
+    }
     const rt = this.freshRuntime(sessionID);
     if (this.retryGated(rt)) return;
     const c = this.config;

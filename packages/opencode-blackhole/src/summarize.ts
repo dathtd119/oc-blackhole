@@ -338,7 +338,30 @@ const isSubagentTool = (name: string): boolean => norm(name) === "subagent";
 const READ_TOOLS = new Set(["read", "grep", "glob", "list", "ls"]);
 const WRITE_TOOLS = new Set(["edit", "write"]);
 const SHELL_TOOLS = new Set(["shell", "bash"]);
-const NOISE_TOOLS = new Set(["todowrite", "todoread", "skill", "question", "websearch"]);
+const NOISE_TOOLS = new Set(["todowrite", "todoread", "skill", "websearch"]);
+const USER_DECIDED_PREFIX = "User decided: ";
+const USER_DECIDED_MAX = 8;
+const ANSWERED_RE = /User has answered your questions:\s*([\s\S]*?)(?:\.\s*You can now continue|$)/;
+const ANSWER_PAIR_RE = /"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g;
+
+/**
+ * `question` tool result -> `User decided: <question> -> <answers>` lines. The result text is
+ * `User has answered your questions: "Q1"="A1", "Q2"="A2". You can now continue ...` (multi-select answers are joined
+ * by ", " inside A). Cancelled / errored / unanswered results yield nothing.
+ */
+function questionDecisions(text: string, error: boolean): string[] {
+  if (error) return [];
+  const body = ANSWERED_RE.exec(text)?.[1];
+  if (!body) return [];
+  const out: string[] = [];
+  for (const m of body.matchAll(ANSWER_PAIR_RE)) {
+    const q = oneLine(m[1]!.replace(/\\"/g, '"'));
+    const a = oneLine(m[2]!.replace(/\\"/g, '"'));
+    if (!q || !a || /^(?:unanswered|dismissed|cancel+ed|skipped)$/i.test(a)) continue;
+    out.push(`${USER_DECIDED_PREFIX}${clip(q, 160)} -> ${clip(a, 160)}`);
+  }
+  return out;
+}
 
 /** Tool name without an MCP prefix, lowercased (`mcp_Read` -> `read`). */
 const norm = (name: string): string => name.toLowerCase().replace(/^mcp_/, "");
@@ -349,9 +372,9 @@ const pathOf = (args: Record<string, unknown>): string | undefined => {
   return undefined;
 };
 
-const SYNTHETIC_USER_RE = /^(<system-update>|<system-reminder>|blackhole(?: error)?:|\[Synthetic context\])/i;
+export const SYNTHETIC_USER_RE = /^(<system-update>|<system-reminder>|blackhole(?: error)?:|\[Synthetic context\])/i;
 /** Harness messages that arrive as user-role messages (subagent / shell results, task notifications): never user requests. */
-const HARNESS_USER_RE = /^<(?:background-result|background-task|task-notification|subagent-result)\b/i;
+export const HARNESS_USER_RE = /^<(?:background-result|background-task|task-notification|subagent-result)\b/i;
 
 /** Calls nested in a `batch` tool call (`calls: [{tool, input}]`); any other call is returned as is. */
 function expandCalls(name: string, args: Record<string, unknown>): Array<{ name: string; args: Record<string, unknown> }> {
@@ -600,6 +623,8 @@ export function buildDeterministicSummary(messages: readonly LlmMessage[], optio
   const commands = [...(carried?.commands ?? [])];
   const calls = new Map<string, { name: string; args: Record<string, unknown>; at: number }>();
   const brief: string[] = [];
+  const questionCalls = new Set<string>();
+  const userDecided: string[] = [];
   const failures: Array<{ key: string; line: string; at: number }> = [];
   const successAt = new Map<string, number>();
   let assistant: string | undefined;
@@ -631,7 +656,8 @@ export function buildDeterministicSummary(messages: readonly LlmMessage[], optio
         brief.push(`[assistant] ${clip(b.text, 160)}`);
         break;
       case "call": {
-        if (!b.name || NOISE_TOOLS.has(norm(b.name))) break;
+        if (b.name && norm(b.name) === "question") questionCalls.add(b.id);
+        if (!b.name || NOISE_TOOLS.has(norm(b.name)) || norm(b.name) === "question") break;
         toolCalls++;
         calls.set(b.id, { name: b.name, args: b.args, at: i });
         const dispatched = expandCalls(b.name, b.args).filter((c) => isSubagentTool(c.name)).map((c) => c.args);
@@ -656,6 +682,10 @@ export function buildDeterministicSummary(messages: readonly LlmMessage[], optio
         break;
       }
       case "result": {
+        if (questionCalls.has(b.id)) {
+          for (const d of questionDecisions(b.text, b.error)) pushUnique(userDecided, d, USER_DECIDED_MAX);
+          break;
+        }
         const call = calls.get(b.id);
         if (!call) break;
         const key = argKey(call.name, call.args);
@@ -697,6 +727,14 @@ export function buildDeterministicSummary(messages: readonly LlmMessage[], optio
   const decisions = [...(carried?.decisions ?? [])];
   for (const p of preferences(fresh)) pushUnique(decisions, p, 50);
   for (const r of [...(options.reflections ?? [])].reverse()) if (r.trim()) pushUnique(decisions, clip(r, 240), 50);
+  // answered `question` tool calls: carried ones first, newest USER_DECIDED_MAX overall, kept last so they survive the shrink ladder longest
+  const olderDecided = decisions.filter((d) => d.startsWith(USER_DECIDED_PREFIX));
+  if (olderDecided.length || userDecided.length) {
+    const keep = [...olderDecided];
+    for (const d of userDecided) pushUnique(keep, d, USER_DECIDED_MAX);
+    while (keep.length > USER_DECIDED_MAX) keep.shift();
+    decisions.splice(0, decisions.length, ...decisions.filter((d) => !d.startsWith(USER_DECIDED_PREFIX)), ...keep);
+  }
 
   // current focus: newest substantive requests after the pinned first one
   const later = requests.slice(1);
